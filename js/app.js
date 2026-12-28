@@ -447,7 +447,8 @@ async function personCards(events, maxCards = Infinity) {
         <div class="shots">${shown.map(e => `<button type="button" class="shot" ${e.hasImage ? `data-view-event="${e.id}"` : 'disabled'}>
           <img ${e.hasImage && e.box ? `data-thumb="${e.id}"` : ''} alt=""><span>${esc(shortTs(e.ts))}${e.score != null ? ' · ' + e.score.toFixed(2) : ''}</span></button>`).join('')}</div>
         ${evs.length > shown.length ? `<p class="muted">ועוד ${evs.length - shown.length} ישנים יותר.</p>` : ''}
-        ${pid !== null ? `<button type="button" class="ghost" data-person="${pid}">לדף של ${esc(name)}</button>` : ''}
+        <div class="row">${pid !== null ? `<button type="button" class="ghost" data-person="${pid}">לדף של ${esc(name)}</button>` : ''}
+          <button type="button" class="danger" data-del-key="${key}">מחיקת התמונות</button></div>
       </div></details>`);
   }
   return `<div class="list">${cards.join('')}</div>`;
@@ -535,7 +536,42 @@ document.addEventListener('click', e => {
   if (p) { S.personId = +p.dataset.person; go('person'); }
   const v = e.target.closest('[data-view-event]');
   if (v) viewEvent(+v.dataset.viewEvent);
+  const d = e.target.closest('[data-del-key]');
+  if (d) deleteCard(d.dataset.delKey);
 });
+
+const eventKey = e => (e.person_id === null ? 'unknown' : String(e.person_id));
+
+async function refreshAfterDelete() {
+  updateQuestionBadge(await S.store.countOpenQuestions());
+  if (S.view === 'events') await renderEvents();
+  else if (S.view === 'home') await renderHomeLive(true);
+}
+
+async function deleteShots(ids, text) {
+  if (!ids.length) return toast('אין תמונות למחיקה', true);
+  if (!(await ask(text, 'מחיקה'))) return;
+  await S.store.deleteEvents(ids);
+  toast(ids.length === 1 ? 'התמונה נמחקה' : `${ids.length} תמונות נמחקו`);
+  await refreshAfterDelete();
+}
+
+async function deleteCard(key) {
+  const ids = (await S.store.listEvents(1e6)).filter(e => eventKey(e) === key).map(e => e.id);
+  const name = key === 'unknown' ? 'הלא מוכרים' : await personName(+key);
+  await deleteShots(ids, `למחוק את כל ${ids.length} התמונות של ${name} מהיומן? אי אפשר לבטל את זה.`);
+}
+
+$('deleteAllShots').onclick = async () => {
+  const ids = (await S.store.listEvents(1e6)).map(e => e.id);
+  await deleteShots(ids, `למחוק את כל ${ids.length} התמונות שנשמרו ביומן? האנשים הרשומים וחתימות הפנים שלהם נשארים. אי אפשר לבטל את זה.`);
+};
+
+$('viewerDelete').onclick = async () => {
+  const id = S.viewing;
+  $('viewer').hidden = true;
+  if (id) await deleteShots([id], 'למחוק את התמונה הזאת? אי אפשר לבטל את זה.');
+};
 
 async function viewEvent(id) {
   const ev = await S.store.getEvent(id);
@@ -551,6 +587,7 @@ async function viewEvent(id) {
     ctx.strokeStyle = ev.person_id !== null ? '#00a862' : '#e5484d';
     ctx.strokeRect(...ev.box);
   }
+  S.viewing = id;
   $('viewerImg').src = blobUrl(await toJpeg(c, 0.85));
   $('viewer').hidden = false;
 }

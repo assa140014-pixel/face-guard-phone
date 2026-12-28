@@ -209,6 +209,7 @@
     <p class="muted" id="retentionNote"></p>
     <p class="muted">כרטיס אחד לכל אדם. לוחצים על כרטיס כדי לראות את כל הפעמים שהוא נראה.</p>
     <div id="eventList"></div>
+    <p><button class="danger" id="deleteAllShots">מחיקת כל התמונות</button></p>
     <h2>יומן פעולות</h2>
     <p class="muted">מי רשם, מי מחק, מי ענה על שאלות ומתי.</p>
     <div id="auditList"></div>
@@ -267,7 +268,7 @@
     </div>
   </div>
 </div>
-<div class="viewer" id="viewer" hidden><img id="viewerImg" alt=""><button class="ghost" id="viewerClose">סגירה</button></div>
+<div class="viewer" id="viewer" hidden><img id="viewerImg" alt=""><div class="row"><button class="danger" id="viewerDelete">מחיקת התמונה</button><button class="ghost" id="viewerClose">סגירה</button></div></div>
 <div class="toast" id="toast" hidden></div>
 
 <script src="vendor/ort.wasm.min.js"></script>

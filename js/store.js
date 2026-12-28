@@ -287,6 +287,19 @@ export class Store {
     }
   }
 
+  async deleteEvents(ids) {
+    if (!ids.length) return 0;
+    const t = this.tx(['events', 'questions'], 'readwrite');
+    for (const id of ids) {
+      t.objectStore('events').delete(id);
+      const qr = t.objectStore('questions').index('event').getAllKeys(id);
+      qr.onsuccess = () => qr.result.forEach(k => t.objectStore('questions').delete(k));
+    }
+    await new Promise((ok, fail) => { t.oncomplete = ok; t.onerror = () => fail(t.error); });
+    await this.audit('מחיקת תמונות', `${ids.length} תמונות`);
+    return ids.length;
+  }
+
   async purgeOld(days) {
     const cutoff = new Date(Date.now() - days * 864e5).toISOString();
     const old = await req(this.tx('events').objectStore('events').index('ts').getAllKeys(IDBKeyRange.upperBound(cutoff, true)));
