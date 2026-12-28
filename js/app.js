@@ -811,7 +811,7 @@ async function* videoCanvases(file, stats) {
 }
 
 // עובר על התמונות. תמונה עם אדם אחד -> single. תמונה עם כמה אנשים -> group
-async function collectFaces(canvases, stats, minFace, onProgress) {
+async function collectFaces(canvases, stats, minFace, onProgress, keepImages) {
   const singles = [], groups = [];
   let i = 0;
   for await (const c of canvases) {
@@ -822,8 +822,9 @@ async function collectFaces(canvases, stats, minFace, onProgress) {
     if (!big.length) { stats.small++; continue; }
     const items = [];
     for (const f of big) {
-      items.push({ vec: await S.engine.embed(c, f), thumb: cropFace(c, f.box).toDataURL('image/jpeg', 0.85) });
+      items.push({ vec: await S.engine.embed(c, f), box: f.box, thumb: cropFace(c, f.box).toDataURL('image/jpeg', 0.85) });
     }
+    if (items.length > 1 && keepImages) items.canvas = c;   // בשביל "לא מוכרים" מתמונה קבוצתית
     (items.length === 1 ? singles : groups).push(items.length === 1 ? items[0] : items);
   }
   return { singles, groups };
@@ -864,7 +865,8 @@ function askWhichFace(box, name, group, left) {
   });
 }
 
-// מחליט מה נלמד: תמונות של אדם אחד, ומתמונות קבוצתיות – הפרצוף הנכון
+// מחליט מה נלמד: תמונות של אדם אחד, ומתמונות קבוצתיות – הפרצוף הנכון.
+// שאר האנשים בתמונה קבוצתית (שלא רשומים) מוחזרים כ"לא מוכרים"
 async function choose(found, existing, selfPid, limit, stats, ask) {
   await refreshGallery();
   const belongsToOther = f => {
@@ -875,9 +877,11 @@ async function choose(found, existing, selfPid, limit, stats, ask) {
   const singles = selfPid === null ? found.singles : found.singles.filter(f => !belongsToOther(f) || (stats.others++, false));
   const picked = [];       // מה שבחרת בעצמך
   const auto = [];         // מה שהמערכת בחרה לבד מתוך תמונות קבוצתיות
+  const decided = [];      // תמונות קבוצתיות שהוחלט בהן מי האדם (או שאף אחד מהם)
   let pending = [];
   for (const g of found.groups) {
     const rest = g.filter(f => !belongsToOther(f));
+    rest.canvas = g.canvas;
     if (!rest.length) stats.allKnown++;
     else if (rest.length === 1) auto.push(rest[0]);   // כל השאר כבר רשומים בשם אחר
     else pending.push(rest);
@@ -890,7 +894,7 @@ async function choose(found, existing, selfPid, limit, stats, ask) {
     const still = [];
     for (const g of pending) {
       const i = anchor ? clearPick(g, anchor) : -1;
-      if (i >= 0) auto.push(g[i]); else still.push(g);
+      if (i >= 0) { auto.push(g[i]); decided.push({ g, chosen: g[i] }); } else still.push(g);
     }
     if (!still.length) break;
     if (asked >= UPLOAD.maxAsk || picked.length + auto.length >= limit) { stats.unresolved += still.length; break; }
@@ -899,6 +903,7 @@ async function choose(found, existing, selfPid, limit, stats, ask) {
     asked++;
     if (ans === 'stop') { stats.unresolved += still.length + 1; break; }
     if (ans >= 0) picked.push(g[ans]); else stats.noneOfThem++;
+    decided.push({ g, chosen: ans >= 0 ? g[ans] : null, byYou: true });
     pending = still;
   }
   // מה שהמערכת בחרה לבד חייב להיות דומה לשאר התמונות של אותו אדם
@@ -908,7 +913,31 @@ async function choose(found, existing, selfPid, limit, stats, ask) {
   stats.odd += pool.length - ok.length;
   const room = Math.max(0, limit - picked.length);
   const spread = ok.length <= room ? ok : Array.from({ length: room }, (_, i) => ok[Math.floor(i * ok.length / room)]);
-  return [...picked.slice(0, limit), ...spread];
+  const okSet = new Set(ok);
+  const unknowns = [];
+  for (const d of decided) {
+    // אם הבחירה האוטומטית נפסלה בבדיקה, לא בטוח מי בתמונה – לא מוסיפים ממנה כלום
+    if (!d.byYou && !okSet.has(d.chosen)) continue;
+    if (!d.g.canvas) continue;
+    for (const f of d.g) if (f !== d.chosen) unknowns.push({ canvas: d.g.canvas, box: f.box });
+  }
+  return { keep: [...picked.slice(0, limit), ...spread], unknowns };
+}
+
+// שאר האנשים מתמונה קבוצתית נכנסים ליומן כ"לא מוכרים": תמונה ומסגרת בלבד, בלי חתימת פנים.
+// הם נמחקים לבד בתום התקופה, וכמו כל "לא מוכר" – אפשר לרשום אותם אחר כך, אחרי שהסכימו וחתמו.
+async function addUnknowns(unknowns) {
+  const jpegs = new Map();
+  for (const u of unknowns) {
+    if (!jpegs.has(u.canvas)) {
+      const c = fitCanvas(u.canvas, u.canvas.width, u.canvas.height, MAX_FRAME_W);
+      jpegs.set(u.canvas, { blob: await toJpeg(c), k: c.width / u.canvas.width });
+    }
+    const { blob, k } = jpegs.get(u.canvas);
+    await S.store.addEvent(null, null, blob, u.box.map(v => Math.round(v * k)));
+  }
+  if (unknowns.length) await S.store.audit('הוספת "לא מוכרים" מתמונה קבוצתית', `${unknowns.length} פנים`);
+  return unknowns.length;
 }
 
 function uploadReport(kind, kept, st) {
@@ -931,13 +960,14 @@ function uploadReport(kind, kept, st) {
   }
   if (st.allKnown) parts.push('בתמונה יש רק אנשים שכבר רשומים בשם אחר');
   if (st.others) parts.push('פנים של אדם שכבר רשום בשם אחר לא נלמדו');
+  if (st.newUnknown) parts.push(`${st.newUnknown === 1 ? 'אדם אחר מהתמונה נוסף' : st.newUnknown + ' אנשים אחרים מהתמונות נוספו'} ל"לא מוכרים" ביומן`);
   if (st.unresolved) parts.push(`דילגתי על ${st.unresolved === 1 ? 'תמונה קבוצתית אחת' : st.unresolved + ' תמונות קבוצתיות'}`);
   return parts.join('. ');
 }
 
 async function readUpload(kind, files, { existing, selfPid, limit, name, busyEl, pickEl }) {
   const stats = { noFace: 0, small: 0, unreadable: 0, skipped: 0, badVideo: false, odd: 0, others: 0,
-                  allKnown: 0, unresolved: 0, noneOfThem: 0 };
+                  allKnown: 0, unresolved: 0, noneOfThem: 0, newUnknown: 0 };
   busyEl.hidden = false;
   busyEl.textContent = kind === 'video' ? 'בודק את הסרטון…' : 'בודק…';
   let found;
@@ -946,9 +976,10 @@ async function readUpload(kind, files, { existing, selfPid, limit, name, busyEl,
     const total = kind === 'photos' ? ` מתוך ${Math.min(files.length, UPLOAD.maxFiles)}` : '';
     found = await collectFaces(src, stats, UPLOAD.minFace, i => {
       busyEl.textContent = kind === 'video' ? `בודק את הסרטון… ${i}` : `בודק תמונה ${i}${total}…`;
-    });
+    }, kind !== 'video');   // מסרטון לא מוסיפים "לא מוכרים" – היו יוצאים עשרות כפולים
   } finally { busyEl.hidden = true; }
-  const keep = await choose(found, existing, selfPid, limit, stats, (g, left) => askWhichFace(pickEl, name, g, left));
+  const { keep, unknowns } = await choose(found, existing, selfPid, limit, stats, (g, left) => askWhichFace(pickEl, name, g, left));
+  stats.newUnknown = await addUnknowns(unknowns);
   return { keep, report: uploadReport(kind, keep.length, stats) };
 }
 
