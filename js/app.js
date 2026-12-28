@@ -184,7 +184,16 @@ async function startCamera(video) {
   }
   video.srcObject = S.stream;
   await video.play().catch(() => {});
+  hideFlipIfOneCamera();
   await new Promise(r => (video.videoWidth ? r() : video.addEventListener('loadedmetadata', r, { once: true })));
+}
+
+// במחשב יש בדרך כלל מצלמה אחת – אז אין טעם בכפתור "החלפת מצלמה"
+async function hideFlipIfOneCamera() {
+  try {
+    const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+    $('flipBtn').hidden = $('e3Flip').hidden = cams.length === 1;
+  } catch { /* לא נתמך – משאירים את הכפתור */ }
 }
 
 function stopCamera() {

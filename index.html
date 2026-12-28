@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>שומר פנים – טלפון</title>
-<meta name="claude:search" content="אפליקציית זיהוי פנים שרצה כולה בדפדפן של הטלפון, עם המצלמה שלו. מנהל רושם אנשים שחתמו על הסכמה, עם צילום, תמונות מהגלריה או סרטון קצר, והמערכת מזהה אותם בשמם ומסמנת כל אדם אחר כלא מוכר, עם יומן אירועים ושאלות כשהיא לא בטוחה. מסך בעברית עם תצוגת מצלמה חיה ומסגרות ירוקות ואדומות סביב פנים. דומה למערכת אבטחה ביתית או לשומר כניסה.">
+<meta name="claude:search" content="אפליקציית זיהוי פנים שרצה כולה בדפדפן של הטלפון, עם המצלמה שלו. מנהל רושם אנשים שחתמו על הסכמה, עם צילום, תמונות מהגלריה או סרטון קצר, והמערכת מזהה אותם בשמם ומסמנת כל אדם אחר כלא מוכר, עם יומן אירועים ושאלות כשהיא לא בטוחה. עובד בטלפון ובמחשב. מסך בעברית עם תצוגת מצלמה חיה ומסגרות ירוקות ואדומות סביב פנים. דומה למערכת אבטחה ביתית או לשומר כניסה.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;700&display=swap">
 <link rel="stylesheet" href="style.css">
@@ -60,6 +60,7 @@
 
   <!-- ראשי -->
   <section id="v-home" class="view" hidden>
+   <div class="home-cam">
     <div class="stage" id="stage">
       <video id="video" playsinline muted></video>
       <canvas id="overlay"></canvas>
@@ -71,13 +72,17 @@
       <button id="flipBtn" class="ghost">מצלמה: אחורית</button>
     </div>
     <p id="camMsg" class="msg"></p>
+    <p class="muted wide-only">ירוק = אדם רשום, עם השם. אדום = לא מוכר. המערכת רק מתריעה – היא לא פותחת דלתות ולא מחליטה על אף אחד.</p>
+   </div>
+   <div class="home-side">
     <ul class="status" id="statusList"></ul>
     <div class="row">
       <button data-go="enroll">+ הרשמה חדשה</button>
     </div>
     <h2>מי נראה לאחרונה</h2>
     <div id="recentEvents"></div>
-    <p class="muted">ירוק = אדם רשום, עם השם. אדום = לא מוכר. המערכת רק מתריעה – היא לא פותחת דלתות ולא מחליטה על אף אחד.</p>
+    <p class="muted narrow-only">ירוק = אדם רשום, עם השם. אדום = לא מוכר. המערכת רק מתריעה – היא לא פותחת דלתות ולא מחליטה על אף אחד.</p>
+   </div>
   </section>
 
   <!-- הרשמה -->
