@@ -81,12 +81,12 @@ async function go(view) {
   for (const s of document.querySelectorAll('.view')) s.hidden = s.id !== 'v-' + view;
   $('tabs').hidden = LOCKED_VIEWS.has(view);
   $('lockBtn').hidden = LOCKED_VIEWS.has(view);
-  const tab = view === 'person' ? 'people' : view;
+  const tab = view === 'person' || view === 'stranger' ? 'people' : view;
   for (const b of $('tabs').querySelectorAll('button')) b.classList.toggle('on', b.dataset.go === tab);
   S.pickResolve?.('stop');   // יציאה מהמסך מבטלת שאלה פתוחה
   freeBlobUrls();
   window.scrollTo(0, 0);
-  const render = { home: renderHome, people: renderPeople, person: renderPerson, questions: renderQuestions,
+  const render = { home: renderHome, people: renderPeople, person: renderPerson, stranger: renderStranger, questions: renderQuestions,
                    events: renderEvents, settings: renderSettings, enroll: startEnroll }[view];
   if (render) await render().catch(err => toast(String(err.message || err), true));
 }
@@ -564,6 +564,8 @@ function updateQuestionBadge(n) {
 document.addEventListener('click', e => {
   const p = e.target.closest('[data-person]');
   if (p) { S.personId = +p.dataset.person; go('person'); }
+  const st = e.target.closest('[data-card]');
+  if (st) { S.cardId = st.dataset.card; go('stranger'); }
   const v = e.target.closest('[data-view-event]');
   if (v) viewEvent(+v.dataset.viewEvent);
   const d = e.target.closest('[data-del-key]');
@@ -640,10 +642,45 @@ function enrollStep(n) {
 
 async function startEnroll() {
   if (S.enroll && S.enroll.step > 1) return enrollStep(S.enroll.step);
-  S.enroll = { step: 1, name: '', signature: null, consent: '', vecs: [], thumb: null };
+  S.enroll = { step: 1, name: '', signature: null, consent: '', vecs: [], thumb: null, card: S.enrollCard || null };
+  S.enrollCard = null;
   $('eName').value = '';
   $('eIdentity').checked = false;
+  $('e1From').hidden = !S.enroll.card;
+  if (S.enroll.card) {
+    const card = (await S.store.strangerCards()).find(c => c.card === S.enroll.card);
+    const face = card && await eventFace(card.cover);
+    if (face) $('e1FromImg').src = face.toDataURL('image/jpeg', 0.85);
+    else { S.enroll.card = null; $('e1From').hidden = true; }
+  }
   enrollStep(1);
+}
+
+// מספר התמונות המינימלי: מאדם מתמונה מספיקה אחת (אפשר להוסיף עוד, והמערכת גם לומדת מהמצלמה)
+const enrollMin = p => (p?.card ? 1 : ENROLL.min);
+
+// אחרי החתימה: קולטים את הפנים של האדם מהתמונות שלו ברשימת "לא מוכרים"
+async function enrollFromCard(p) {
+  const card = (await S.store.strangerCards()).find(c => c.card === p.card);
+  if (!card) { p.card = null; updateEnrollCount(); return msg($('e3Msg'), 'התמונות של האדם הזה כבר נמחקו. אפשר להוסיף תמונות אחרות', false); }
+  $('e3Busy').hidden = false;
+  $('e3Busy').textContent = 'קולט את הפנים מהתמונה…';
+  const vecs = [], ids = [];
+  try {
+    for (const id of card.ids.slice(0, ENROLL.max)) {
+      try { vecs.push(await embedEvent(id)); ids.push(id); }
+      catch (err) { if (!(err instanceof LearnError)) throw err; }
+    }
+  } finally { $('e3Busy').hidden = true; }
+  if (S.enroll !== p) return;
+  p.vecs.push(...vecs);
+  p.cardIds = card.ids;
+  if (!p.thumb) p.thumb = (await eventFace(ids[0] ?? card.cover))?.toDataURL('image/jpeg', 0.85) || null;
+  if (!vecs.length) p.card = null;   // לא הצליח – צריך תמונות רגילות
+  updateEnrollCount();
+  msg($('e3Msg'), vecs.length
+    ? `${taken(vecs.length)} מהתמונה. אפשר להמשיך לאישור. עוד תמונות (גלריה או צילום) ישפרו את הזיהוי.`
+    : 'לא הצלחתי לקלוט את הפנים מהתמונה. צריך להוסיף תמונות אחרות.', vecs.length > 0);
 }
 
 $('e1Form').addEventListener('submit', e => {
@@ -688,6 +725,7 @@ $('e2Next').onclick = () => {
   $('e3Msg').textContent = '';
   updateEnrollCount();
   enrollStep(3);
+  if (S.enroll.card) enrollFromCard(S.enroll).catch(err => { console.error(err); toast('משהו השתבש בקליטת הפנים מהתמונה', true); });
 };
 
 $('e3Later').onclick = async () => {
@@ -728,12 +766,13 @@ $('e3Snap').onclick = async () => {
 function updateEnrollCount() {
   const n = S.enroll?.vecs.length || 0;
   $('e3Count').textContent = n;
-  $('e3Next').hidden = n < ENROLL.min;
+  $('e3Need').textContent = S.enroll?.card ? `מספיקה אחת, עד ${ENROLL.max}` : `צריך לפחות ${ENROLL.min}, עד ${ENROLL.max}`;
+  $('e3Next').hidden = n < enrollMin(S.enroll);
 }
 
 $('e3Next').onclick = async () => {
   const p = S.enroll;
-  if (!p || p.vecs.length < ENROLL.min) return toast(`צריך לפחות ${ENROLL.min} תמונות טובות`, true);
+  if (!p || p.vecs.length < enrollMin(p)) return toast(`צריך לפחות ${enrollMin(p)} תמונות טובות`, true);
   stopEnrollCamera();
   await refreshGallery();
   const mean = normalize(p.vecs.reduce((acc, v) => acc.map((x, i) => x + v[i]), new Float32Array(128)));
@@ -755,6 +794,10 @@ $('e4Save').onclick = async () => {
   if (p.dup.pid !== null && !$('e4NotDup').checked) return toast('הפנים דומות לאדם שכבר רשום. צריך לאשר שזה אדם אחר', true);
   const id = await S.store.addPerson({ name: p.name, signature: p.signature, consent: p.consent, identityChecked: true }, p.vecs);
   if (p.dup.pid !== null) await S.store.audit('אישור רישום למרות דמיון', `מספר רישום ${id} דומה למספר ${p.dup.pid}`);
+  if (p.cardIds?.length) {   // התמונות שלו מ"לא מוכרים" עוברות אליו
+    await S.store.assignEvents(p.cardIds, id);
+    await S.store.audit('רישום אדם מתמונה', `מספר רישום ${id}`);
+  }
   S.enroll = null;
   toast(`${p.name} נרשם/ה. מספר רישום ${id}. התמונות עצמן לא נשמרו`);
   go('people');
@@ -954,21 +997,202 @@ async function choose(found, existing, selfPid, limit, stats, ask) {
   return { keep: [...picked.slice(0, limit), ...spread], unknowns };
 }
 
-// שאר האנשים מתמונה קבוצתית נכנסים ליומן כ"לא מוכרים": תמונה ומסגרת בלבד, בלי חתימת פנים.
-// הם נמחקים לבד בתום התקופה, וכמו כל "לא מוכר" – אפשר לרשום אותם אחר כך, אחרי שהסכימו וחתמו.
+// "לא מוכר" מתמונה: נשמרת רק תמונה חתוכה סביב הפנים ומסגרת, בלי חתימת פנים.
+// כל אדם מקבל דף משלו (card). נמחק לבד בתום התקופה, ואפשר לרשום אותו אחרי שהסכים וחתם.
+const newCard = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+
+async function saveStranger(canvas, box, card) {
+  const [x, y, w, h] = box;
+  const side = 3 * Math.max(w, h);
+  const out = Math.round(Math.min(640, Math.max(320, side)));   // מספיק גדול כדי ללמוד ממנה אחר כך
+  const k = out / side, sx = x + w / 2 - side / 2, sy = y + h / 2 - side / 2;
+  const c = document.createElement('canvas');
+  c.width = c.height = out;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, out, out);
+  ctx.drawImage(canvas, sx, sy, side, side, 0, 0, out, out);
+  await S.store.addEvent(null, null, await toJpeg(c, 0.85), [(x - sx) * k, (y - sy) * k, w * k, h * k].map(Math.round), { card });
+}
+
 async function addUnknowns(unknowns) {
-  const jpegs = new Map();
-  for (const u of unknowns) {
-    if (!jpegs.has(u.canvas)) {
-      const c = fitCanvas(u.canvas, u.canvas.width, u.canvas.height, MAX_FRAME_W);
-      jpegs.set(u.canvas, { blob: await toJpeg(c), k: c.width / u.canvas.width });
-    }
-    const { blob, k } = jpegs.get(u.canvas);
-    await S.store.addEvent(null, null, blob, u.box.map(v => Math.round(v * k)));
-  }
+  for (const u of unknowns) await saveStranger(u.canvas, u.box, newCard());
   if (unknowns.length) await S.store.audit('הוספת "לא מוכרים" מתמונה קבוצתית', `${unknowns.length} פנים`);
   return unknowns.length;
 }
+
+async function eventFace(id, margin = 0.4, size = 160) {
+  const ev = await S.store.getEvent(id);
+  const blob = ev?.box && await S.store.eventImage(id);
+  if (!blob) return null;
+  const bmp = await createImageBitmap(blob);
+  const c = cropFace(bmp, ev.box, margin, size);
+  bmp.close?.();
+  return c;
+}
+
+// ---------- תמונה -> דף לכל אדם לא מוכר ----------
+// החתימות מחושבות רק בזיכרון, כדי לדעת מי רשום ומי אותו אדם בכמה תמונות, ונזרקות בסוף.
+async function findStrangers(files, busyEl) {
+  const st = { noFace: 0, small: 0, smallFaces: 0, unreadable: 0, skipped: 0 };
+  await refreshGallery();
+  const known = new Map();
+  const faces = [];
+  busyEl.hidden = false;
+  try {
+    const total = Math.min(files.length, UPLOAD.maxFiles);
+    let i = 0;
+    for await (const c of imageCanvases(files, st)) {
+      busyEl.textContent = total > 1 ? `בודק תמונה ${++i} מתוך ${total}…` : (++i, 'בודק את התמונה…');
+      const found = await S.engine.detect(c);
+      if (!found.length) { st.noFace++; continue; }
+      const big = found.filter(f => Math.min(f.box[2], f.box[3]) >= UPLOAD.minFace);
+      st.smallFaces += found.length - big.length;
+      if (!big.length) { st.small++; continue; }
+      for (const f of big) {
+        const vec = await S.engine.embed(c, f);
+        const m = S.gallery.best(vec, S.settings.threshold);
+        if (m.pid !== null) known.set(m.name, (known.get(m.name) || 0) + 1);
+        else faces.push({ vec, box: f.box, canvas: c, photo: i });
+      }
+    }
+    busyEl.textContent = 'מסדר את האנשים…';
+    // מי שכבר יש לו דף – התמונה החדשה נוספת לדף שלו
+    const existing = [];
+    if (faces.length) {
+      for (const card of (await S.store.strangerCards()).slice(0, 60)) {
+        try { existing.push({ card: card.card, vec: await embedEvent(card.cover) }); } catch { /* מדלגים */ }
+      }
+    }
+    const groups = [];
+    for (const f of faces) {
+      let best = null, score = ENROLL.samePerson;
+      for (const g of groups) {
+        if (g.photos.has(f.photo)) continue;   // שני אנשים מאותה תמונה הם לא אותו אדם
+        const sc = dot(f.vec, meanVec(g.vecs));
+        if (sc > score) { score = sc; best = g; }
+      }
+      if (!best) {
+        let ex = null, exScore = ENROLL.samePerson;
+        for (const e of existing) {
+          if (e.taken) continue;
+          const sc = dot(f.vec, e.vec);
+          if (sc > exScore) { exScore = sc; ex = e; }
+        }
+        if (ex) ex.taken = true;
+        best = { vecs: ex ? [ex.vec] : [], photos: new Set(), faces: [], card: ex ? ex.card : newCard(), old: !!ex };
+        groups.push(best);
+      }
+      best.vecs.push(f.vec);
+      best.photos.add(f.photo);
+      best.faces.push(f);
+    }
+    busyEl.textContent = 'שומר…';
+    for (const g of groups) for (const f of g.faces) await saveStranger(f.canvas, f.box, g.card);
+    const fresh = groups.filter(g => !g.old).length, old = groups.length - fresh;
+    if (groups.length) await S.store.audit('הוספת "לא מוכרים" מתמונה', `${fresh} חדשים${old ? `, ${old} קיימים` : ''}`);
+    faces.length = 0;
+    const parts = [];
+    if (fresh) parts.push(fresh === 1 ? 'נמצא אדם לא מוכר אחד. יש לו דף משלו למטה' : `נמצאו ${fresh} אנשים לא מוכרים. לכל אחד דף משלו למטה`);
+    if (old) parts.push(old === 1 ? 'אדם אחד כבר היה ברשימה, והתמונה נוספה לדף שלו' : `${old} אנשים כבר היו ברשימה, והתמונה נוספה לדף שלהם`);
+    if (!groups.length && (known.size || st.noFace || st.small)) parts.push('לא נמצאו אנשים לא מוכרים');
+    if (known.size) parts.push(`זוהו אנשים רשומים: ${[...known.keys()].join(', ')}`);
+    const inN = n => (n === 1 ? 'באחת התמונות' : `ב-${n} תמונות`);
+    if (st.noFace) parts.push(files.length === 1 ? 'לא נמצאו פנים בתמונה' : `${inN(st.noFace)} לא נמצאו פנים`);
+    if (st.small || st.smallFaces) parts.push('פנים קטנות מדי לא נבדקו (כדאי תמונה מקרוב יותר)');
+    if (st.unreadable) parts.push(st.unreadable === 1 ? 'תמונה אחת לא נפתחה' : `${st.unreadable} תמונות לא נפתחו`);
+    if (st.skipped) parts.push(`${st.skipped} לא נבדקו (עד ${UPLOAD.maxFiles} בכל פעם)`);
+    return { text: parts.join('. ') + '.', ok: groups.length > 0 || known.size > 0 };
+  } finally { busyEl.hidden = true; }
+}
+
+let strangerBusy = false;
+$('strPhotos').onclick = () => {
+  if (uploadBusy || strangerBusy) return toast('רגע, עוד בודק את התמונות הקודמות', true);
+  $('strPhotosIn').click();
+};
+$('strPhotosIn').onchange = async () => {
+  const files = [...$('strPhotosIn').files];
+  $('strPhotosIn').value = '';
+  if (!files.length) return;
+  strangerBusy = true;
+  $('strMsg').textContent = '';
+  try {
+    const res = await findStrangers(files, $('strBusy'));
+    if (S.view === 'people') { await renderPeople(); msg($('strMsg'), res.text, res.ok); }
+    else toast(res.text, !res.ok);
+  } catch (err) {
+    console.error(err);
+    toast('משהו השתבש בבדיקת התמונות. אפשר לנסות שוב', true);
+  } finally { strangerBusy = false; }
+};
+
+async function renderStrangers() {
+  const cards = await S.store.strangerCards();
+  $('strList').innerHTML = cards.length ? `<div class="strangers">${cards.map(c => `
+    <button type="button" class="stranger" data-card="${esc(c.card)}"><img data-face-of="${c.cover}" alt="">
+      <b>אדם לא מוכר</b><span>${c.ids.length === 1 ? 'תמונה אחת' : `${c.ids.length} תמונות`}</span><span>נוסף ${esc(shortDay(c.first))}</span></button>`).join('')}</div>`
+    : '';
+  for (const img of $('strList').querySelectorAll('img[data-face-of]')) {
+    const face = await eventFace(+img.dataset.faceOf, 0.4, 176);
+    if (face) img.src = blobUrl(await toJpeg(face, 0.85));
+  }
+}
+
+const shortDay = iso => new Date(iso).toLocaleDateString('he-IL', { day: 'numeric', month: 'numeric' });
+
+async function renderStranger() {
+  const card = (await S.store.strangerCards()).find(c => c.card === S.cardId);
+  if (!card) return go('people');
+  S.strangerIds = card.ids;
+  const face = await eventFace(card.cover, 0.4, 240);
+  $('stFace').src = face ? blobUrl(await toJpeg(face, 0.85)) : '';
+  $('stInfo').textContent = `${card.ids.length === 1 ? 'תמונה אחת' : `${card.ids.length} תמונות`}, נוסף ב-${fmt(card.first)}. `
+    + `נשמרת רק תמונה, בלי חתימת פנים. אם לא נרשם, הוא יימחק לבד אחרי ${S.settings.retention} ימים.`;
+  const persons = await S.store.listPersons();
+  $('stPerson').innerHTML = '<option value="">בוחרים אדם רשום…</option>'
+    + persons.map(p => `<option value="${p.id}">${esc(p.name)} #${p.id}</option>`).join('');
+  $('stPerson').disabled = $('stAssign').disabled = !persons.length;
+  const cells = [];
+  for (const id of card.ids) {
+    const c = await eventFace(id, 0.8, 200);
+    if (c) cells.push(`<button type="button" data-view-event="${id}"><img src="${blobUrl(await toJpeg(c, 0.85))}" alt=""></button>`);
+  }
+  $('stShots').innerHTML = cells.join('');
+}
+
+$('stEnroll').onclick = () => {
+  if (!S.cardId) return;
+  S.enroll = null;
+  S.enrollCard = S.cardId;
+  go('enroll');
+};
+
+$('stAssign').onclick = async () => {
+  const pid = +$('stPerson').value;
+  if (!pid) return toast('צריך לבחור אדם מהרשימה', true);
+  const name = await personName(pid);
+  if (!(await ask(`זה בטוח ${name}? התמונות יעברו אליו/ה, והמערכת תלמד מהן.`, 'כן, לשייך'))) return;
+  const ids = S.strangerIds || [];
+  try {
+    $('stAssign').disabled = true;
+    await learnFromEvents(pid, ids.slice(0, LEARN.maxPick));
+    if (ids.length > LEARN.maxPick) await S.store.assignEvents(ids.slice(LEARN.maxPick), pid);
+    toast(`התמונות שויכו ל${name}`);
+    S.personId = pid;
+    go('person');
+  } catch (err) {
+    toast(err instanceof LearnError ? err.message : 'משהו השתבש. אפשר לנסות שוב', true);
+    if (!(err instanceof LearnError)) console.error(err);
+  } finally { $('stAssign').disabled = false; }
+};
+
+$('stDelete').onclick = async () => {
+  if (!(await ask('למחוק את האדם הזה ואת התמונות שלו מהרשימה? אי אפשר לבטל את זה.', 'מחיקה'))) return;
+  await S.store.deleteEvents(S.strangerIds || []);
+  toast('נמחק');
+  go('people');
+};
 
 function uploadReport(kind, kept, st) {
   if (kind === 'video' && st.badVideo) return 'לא הצלחתי לפתוח את הסרטון. אפשר לנסות סרטון אחר, או תמונות';
@@ -990,7 +1214,8 @@ function uploadReport(kind, kept, st) {
   }
   if (st.allKnown) parts.push('בתמונה יש רק אנשים שכבר רשומים בשם אחר');
   if (st.others) parts.push('פנים של אדם שכבר רשום בשם אחר לא נלמדו');
-  if (st.newUnknown) parts.push(`${st.newUnknown === 1 ? 'אדם אחר מהתמונה נוסף' : st.newUnknown + ' אנשים אחרים מהתמונות נוספו'} ל"לא מוכרים" ביומן`);
+  if (st.newUnknown) parts.push(st.newUnknown === 1 ? 'אדם אחר מהתמונה נוסף ל"לא מוכרים", ויש לו דף משלו בדף "אנשים"'
+    : `${st.newUnknown} אנשים אחרים מהתמונות נוספו ל"לא מוכרים", לכל אחד דף משלו בדף "אנשים"`);
   if (st.unresolved) parts.push(`דילגתי על ${st.unresolved === 1 ? 'תמונה קבוצתית אחת' : st.unresolved + ' תמונות קבוצתיות'}`);
   return parts.join('. ');
 }
@@ -1049,7 +1274,7 @@ const enrollUpload = bindUpload('e3', {
     p.vecs.push(...keep.map(k => k.vec));
     if (!p.thumb && keep.length) p.thumb = keep[0].thumb;   // בזיכרון בלבד
     updateEnrollCount();
-    const left = ENROLL.min - p.vecs.length;
+    const left = enrollMin(p) - p.vecs.length;
     const head = keep.length ? `${taken(keep.length)}.` : 'לא נקלטה תמונה.';
     const tail = left <= 0 ? ' אפשר להמשיך לאישור, או להוסיף עוד.'
       : ` צריך עוד ${left === 1 ? 'תמונה אחת' : left}${kind === 'snap' ? ', מזווית קצת אחרת' : ''}.`;
@@ -1089,6 +1314,8 @@ async function renderPeople() {
       <div class="muted">${p.samples ? `${p.samples} חתימות פנים` : '<span class="bad">ממתין ללמידה</span>'} · נרשם ${esc(fmt(p.approved_at))}</div></div>
       <button class="ghost" data-person="${p.id}">פתיחה</button></div>`).join('')}</div>`
     : '<p class="muted">אין עדיין אנשים רשומים.</p>';
+  $('strMsg').textContent = '';
+  await renderStrangers();
 }
 
 async function renderPerson() {

@@ -91,6 +91,7 @@
     <div id="e1">
       <h1>הרשמה חדשה</h1>
       <p>רושמים רק אדם שנמצא כאן עכשיו ומסכים. לילדים צריך הסכמה של הורה.</p>
+      <div class="review" id="e1From" hidden><img id="e1FromImg" alt=""><p>רושמים את האדם מהתמונה. אחרי החתימה, הפנים שלו מהתמונה ייקלטו לבד.</p></div>
       <form id="e1Form">
         <label>שם מלא<input id="eName" autocomplete="off"></label>
         <label class="check"><input type="checkbox" id="eIdentity"> וידאתי את זהות האדם (בלי לצלם או לשמור תעודה מזהה)</label>
@@ -118,7 +119,7 @@
         <button id="e3Later">סיום – ללמוד מהמצלמה</button>
       </div>
       <h2>או להוסיף תמונות עכשיו (זיהוי מיידי)</h2>
-      <p class="muted">תמונות של <b class="eNameOut"></b>. אם יש בתמונה עוד אנשים, המערכת תשאל מי מהם, ושאר האנשים יתווספו ל"לא מוכרים" ביומן. מספיקות 3–10 תמונות מזוויות שונות,
+      <p class="muted">תמונות של <b class="eNameOut"></b>. אם יש בתמונה עוד אנשים, המערכת תשאל מי מהם, ושאר האנשים יקבלו דף משלהם ב"לא מוכרים" בדף "אנשים". מספיקות 3–10 תמונות מזוויות שונות,
          או סרטון קצר (5–15 שניות) שבו מסובבים לאט את הראש.</p>
       <div class="picks">
         <button type="button" class="ghost" id="e3Photos">תמונות מהגלריה</button>
@@ -140,7 +141,7 @@
         </div>
       </div>
       <p id="e3Msg" class="msg"></p>
-      <p>נקלטו: <b id="e3Count">0</b> תמונות (צריך לפחות 3, עד 10)</p>
+      <p>נקלטו: <b id="e3Count">0</b> תמונות (<span id="e3Need">צריך לפחות 3, עד 10</span>)</p>
       <button id="e3Next" hidden>המשך לאישור</button>
     </div>
     <div id="e4" hidden>
@@ -160,6 +161,30 @@
     <h1>אנשים רשומים</h1>
     <button data-go="enroll">+ הרשמה חדשה</button>
     <div id="peopleList"></div>
+    <h2>לא מוכרים מתמונות</h2>
+    <p class="muted">מוסיפים תמונה, גם קבוצתית. כל אדם בתמונה שהמערכת לא מכירה מקבל דף משלו, ומשם אפשר לרשום אותו – רק אם הוא מסכים וחותם.</p>
+    <div class="picks">
+      <button type="button" id="strPhotos">+ הוספת תמונה</button>
+    </div>
+    <input type="file" id="strPhotosIn" accept="image/*" multiple hidden>
+    <p id="strBusy" class="busy" hidden></p>
+    <p id="strMsg" class="msg"></p>
+    <div id="strList"></div>
+  </section>
+
+  <section id="v-stranger" class="view" hidden>
+    <h1 id="stTitle">אדם לא מוכר</h1>
+    <div class="review"><img id="stFace" alt=""><p id="stInfo" class="muted"></p></div>
+    <h2>רישום האדם הזה</h2>
+    <p>רושמים רק אם האדם מסכים. הוא צריך להיות איתך כדי לחתום בטלפון. לילדים צריך הסכמה של הורה.</p>
+    <button id="stEnroll">רישום: שם וחתימה</button>
+    <h2>זה אדם שכבר רשום?</h2>
+    <p class="muted">אם המערכת לא זיהתה אדם רשום, אפשר לשייך אותו כאן. כך היא תלמד לזהות אותו טוב יותר.</p>
+    <div class="row"><select id="stPerson"></select><button class="ghost" id="stAssign">שיוך</button></div>
+    <h2>התמונות שלו</h2>
+    <div class="faces" id="stShots"></div>
+    <p><button class="danger" id="stDelete">מחיקה מהרשימה</button></p>
+    <p><button class="link" data-go="people">חזרה לרשימה</button></p>
   </section>
 
   <section id="v-person" class="view" hidden>
@@ -174,7 +199,7 @@
       <button id="pLearnBtn">לימוד</button>
     </div>
     <h2>הוספת תמונות מהגלריה או מסרטון</h2>
-    <p class="muted">עוד דרך ללמד את המערכת, או לשפר אותה. אם יש בתמונה עוד אנשים, המערכת תשאל מי מהם, ושאר האנשים יתווספו ל"לא מוכרים" ביומן.</p>
+    <p class="muted">עוד דרך ללמד את המערכת, או לשפר אותה. אם יש בתמונה עוד אנשים, המערכת תשאל מי מהם, ושאר האנשים יקבלו דף משלהם ב"לא מוכרים" בדף "אנשים".</p>
     <label class="check"><input type="checkbox" id="pUpConfirm"> <span id="pUpConfirmText"></span></label>
     <div class="picks">
       <button type="button" class="ghost" id="pPhotos">תמונות מהגלריה</button>

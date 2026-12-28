@@ -238,9 +238,10 @@ export class Store {
   }
 
   // ---------- אירועים ----------
-  async addEvent(pid, score, jpegBlob, box) {
+  // extra.card: מזהה של "אדם לא מוכר" מתמונה – כל אדם כזה מקבל דף משלו
+  async addEvent(pid, score, jpegBlob, box, extra = {}) {
     return this.put('events', {
-      ts: nowIso(), person_id: pid ?? null, score, box,
+      ...extra, ts: nowIso(), person_id: pid ?? null, score, box,
       image: jpegBlob ? await this.seal(await jpegBlob.arrayBuffer()) : null,
     });
   }
@@ -278,6 +279,19 @@ export class Store {
     const cutoff = new Date(Date.now() - days * 864e5).toISOString();
     return (await this.listEvents(1000))
       .filter(e => e.person_id === null && e.hasImage && e.box && e.ts >= cutoff).slice(0, limit);
+  }
+
+  // "לא מוכרים" מתמונות: אדם אחד לכל דף. רק תמונה חתוכה ומסגרת, בלי חתימת פנים
+  async strangerCards() {
+    const cards = new Map();
+    for (const e of await this.listEvents(5000)) {
+      if (e.person_id !== null || !e.card || !e.hasImage || !e.box) continue;
+      if (!cards.has(e.card)) cards.set(e.card, { card: e.card, ids: [], ts: e.ts, first: e.ts, cover: e.id });
+      const c = cards.get(e.card);
+      c.ids.push(e.id);
+      c.first = e.ts;
+    }
+    return [...cards.values()];   // החדש ביותר קודם
   }
 
   async assignEvents(ids, pid) {
