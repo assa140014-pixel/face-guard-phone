@@ -219,6 +219,10 @@
   <section id="v-settings" class="view" hidden>
     <h1>הגדרות</h1>
     <form id="settingsForm">
+      <h2>מצלמה</h2>
+      <label>איזו מצלמה
+        <select id="sCamera"><option value="">אוטומטי (בטלפון: המצלמה האחורית)</option></select></label>
+      <p class="muted" id="sCameraHelp">מצלמת אבטחה במחשב: בוחרים כאן "OBS Virtual Camera" (ההסבר המלא במדריך החיבור למערכת מצלמות).</p>
       <h2>זיהוי</h2>
       <label>סף התאמה (0.2–0.9, ברירת מחדל 0.363)<input id="sThreshold" inputmode="decimal" dir="ltr"></label>
       <p class="muted">גבוה יותר = פחות טעויות "זיהוי בטעות", אבל לפעמים אדם רשום יסומן "לא מוכר".</p>

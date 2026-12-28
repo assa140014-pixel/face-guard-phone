@@ -11,7 +11,7 @@ import { Store, SOURCE } from './store.js';
 const $ = id => document.getElementById(id);
 const DEFAULTS = {
   threshold: 0.363, interval: 1, retention: 30, cooldown: 60, autoLearn: true, ask: true,
-  sound: true, alertKnown: false, facing: 'environment',
+  sound: true, alertKnown: false, facing: 'environment', cameraId: '', cameraLabel: '',
   org: '[שם העסק או המשפחה]', purpose: '[המטרה]', contact: '[שם וטלפון של האחראי]',
 };
 const UNKNOWN = 'unknown';
@@ -159,6 +159,7 @@ $('restoreBack').onclick = () => go(S.store.key ? 'settings' : 'lock');
 
 $('lockBtn').onclick = () => {
   stopGuard();
+  S.resumeGuard = false;
   S.store.lock();
   S.gallery = new Gallery();
   go('lock');
@@ -169,9 +170,7 @@ async function startCamera(video) {
   if (!S.stream) {
     if (!navigator.mediaDevices?.getUserMedia) throw new Error('אין גישה למצלמה בדפדפן הזה');
     try {
-      S.stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: S.settings.facing, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false,
-      });
+      S.stream = await openChosenCamera();
     } catch (err) {
       if (err.name === 'NotAllowedError') {
         throw new Error(window.claude
@@ -186,6 +185,29 @@ async function startCamera(video) {
   await video.play().catch(() => {});
   hideFlipIfOneCamera();
   await new Promise(r => (video.videoWidth ? r() : video.addEventListener('loadedmetadata', r, { once: true })));
+}
+
+// מצלמה שנבחרה בהגדרות (למשל OBS Virtual Camera במחשב), ואם היא לא נמצאת – לפי השם, ואחרת אוטומטי
+async function openChosenCamera() {
+  const size = { width: { ideal: 1280 }, height: { ideal: 720 } };
+  const open = video => navigator.mediaDevices.getUserMedia({ video: { ...video, ...size }, audio: false });
+  const { cameraId, cameraLabel } = S.settings;
+  if (cameraId) {
+    try { return await open({ deviceId: { exact: cameraId } }); }
+    catch (err) { if (err.name === 'NotAllowedError') throw err; }
+    const cams = await listCameras();
+    const same = cameraLabel && cams.find(c => c.label === cameraLabel);
+    if (same) {
+      try { return await open({ deviceId: { exact: same.deviceId } }); } catch { /* ממשיכים לאוטומטי */ }
+    }
+    toast(`המצלמה שנבחרה בהגדרות${cameraLabel ? ` (${cameraLabel})` : ''} לא נמצאה. משתמש במצלמה אחרת`, true);
+  }
+  return open({ facingMode: S.settings.facing });
+}
+
+async function listCameras() {
+  try { return (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput'); }
+  catch { return []; }
 }
 
 // במחשב יש בדרך כלל מצלמה אחת – אז אין טעם בכפתור "החלפת מצלמה"
@@ -395,9 +417,11 @@ function updateGuardUi() {
   $('flipBtn').textContent = 'מצלמה: ' + (S.settings.facing === 'user' ? 'קדמית' : 'אחורית');
 }
 
-$('guardBtn').onclick = () => (S.guarding ? stopGuard() : startGuard());
+$('guardBtn').onclick = () => { S.resumeGuard = false; return S.guarding ? stopGuard() : startGuard(); };
 $('flipBtn').onclick = async () => {
   S.settings.facing = S.settings.facing === 'user' ? 'environment' : 'user';
+  S.settings.cameraId = '';   // החלפה ידנית מבטלת מצלמה שנבחרה בהגדרות
+  S.settings.cameraLabel = '';
   await S.store.saveSettings(S.settings);
   const was = S.guarding;
   stopGuard();
@@ -405,11 +429,17 @@ $('flipBtn').onclick = async () => {
   updateGuardUi();
 };
 
-document.addEventListener('visibilitychange', () => {
+document.addEventListener('visibilitychange', async () => {
   if (document.hidden && S.guarding) {
-    // דפדפנים עוצרים את המצלמה כשהמסך כבוי או כשעוברים לאפליקציה אחרת
+    // דפדפנים עוצרים את המצלמה כשהמסך כבוי, כשהחלון ממוזער או כשעוברים לאפליקציה אחרת
     stopGuard();
-    msg($('camMsg'), 'השמירה נעצרה כי המסך כבה או שעברת לאפליקציה אחרת. לוחצים שוב "התחלת שמירה"', false);
+    S.resumeGuard = true;
+    msg($('camMsg'), 'השמירה נעצרה כי המסך כבה או שהחלון הוסתר. היא תחזור לבד כשהמסך יחזור', false);
+  } else if (!document.hidden && S.resumeGuard) {
+    S.resumeGuard = false;
+    if (!S.store?.key || S.guarding) return;
+    await startGuard();
+    if (S.guarding) msg($('camMsg'), 'השמירה חזרה לפעול', true);
   }
 });
 
@@ -1241,7 +1271,21 @@ const FIELDS = { sThreshold: 'threshold', sInterval: 'interval', sRetention: 're
   sOrg: 'org', sPurpose: 'purpose', sContact: 'contact' };
 const CHECKS = { sAutoLearn: 'autoLearn', sAsk: 'ask', sSound: 'sound', sAlertKnown: 'alertKnown' };
 
+async function fillCameraList() {
+  const cams = await listCameras();
+  const sel = $('sCamera');
+  const known = cams.some(c => c.deviceId === S.settings.cameraId);
+  sel.innerHTML = '<option value="">אוטומטי (בטלפון: המצלמה האחורית)</option>'
+    + cams.map((c, i) => `<option value="${esc(c.deviceId)}">${esc(c.label || `מצלמה ${i + 1}`)}</option>`).join('')
+    + (S.settings.cameraId && !known ? `<option value="${esc(S.settings.cameraId)}">${esc(S.settings.cameraLabel || 'המצלמה שנבחרה')} (לא מחוברת עכשיו)</option>` : '');
+  sel.value = S.settings.cameraId || '';
+  $('sCameraHelp').textContent = cams.length && !cams[0].label
+    ? 'כדי לראות את שמות המצלמות, מפעילים פעם אחת "התחלת שמירה" ומאשרים את המצלמה, ואז חוזרים לכאן.'
+    : 'מצלמת אבטחה במחשב: בוחרים כאן "OBS Virtual Camera" (ההסבר המלא במדריך החיבור למערכת מצלמות).';
+}
+
 async function renderSettings() {
+  await fillCameraList();
   for (const [id, k] of Object.entries(FIELDS)) $(id).value = S.settings[k];
   for (const [id, k] of Object.entries(CHECKS)) $(id).checked = !!S.settings[k];
   $('backupMsg').textContent = '';
@@ -1255,7 +1299,12 @@ $('settingsForm').addEventListener('submit', async e => {
   const bad = !(next.threshold >= 0.2 && next.threshold <= 0.9) || !(next.interval >= 0.5 && next.interval <= 5)
     || !(Number.isInteger(next.retention) && next.retention >= 1) || !(next.cooldown >= 0);
   if (bad) return toast('אחד הערכים לא תקין', true);
+  const sel = $('sCamera');
+  next.cameraId = sel.value;
+  next.cameraLabel = sel.value ? sel.selectedOptions[0].textContent.replace(/ \(לא מחוברת עכשיו\)$/, '') : '';
+  const cameraChanged = next.cameraId !== (S.settings.cameraId || '');
   S.settings = next;
+  if (cameraChanged && S.guarding) { stopGuard(); await startGuard(); }   // עובר מיד למצלמה החדשה
   await S.store.saveSettings(next);
   toast('ההגדרות נשמרו');
 });

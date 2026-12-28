@@ -25,7 +25,7 @@ h1 { font-size: 30px; line-height: 1.1; margin: 8px 0 12px; font-weight: 700; }
 h2 { font-size: 19px; margin: 22px 0 8px; }
 p { max-width: 70ch; }
 label { display: block; margin: 12px 0; }
-input:not([type=checkbox]) { display: block; width: 100%; padding: 11px; margin-top: 4px; font: inherit; font-size: 16px;
+input:not([type=checkbox]), select { display: block; width: 100%; padding: 11px; margin-top: 4px; font: inherit; font-size: 16px;
   border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); }
 input[type=checkbox] { width: 22px; height: 22px; flex: none; accent-color: var(--green); }
 label.check { display: flex; gap: 10px; align-items: flex-start; }
