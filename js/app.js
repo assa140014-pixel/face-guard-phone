@@ -30,7 +30,9 @@ const S = {
   stream: null, guarding: false, timer: 0,
   last: { event: {}, alert: {}, learn: {}, question: {} }, lastPurge: 0,
   view: 'loading', personId: null, enroll: null, audio: null,
+  strangerMem: [],   // לא מוכרים שנראו בזמן השמירה – בזיכרון בלבד, לא נשמר
 };
+const STRANGER = { maxShots: 6, gap: 60, minFace: 30 };
 const frame = document.createElement('canvas');
 const fctx = frame.getContext('2d', { willReadFrequently: true });
 
@@ -81,13 +83,14 @@ async function go(view) {
   for (const s of document.querySelectorAll('.view')) s.hidden = s.id !== 'v-' + view;
   $('tabs').hidden = LOCKED_VIEWS.has(view);
   $('lockBtn').hidden = LOCKED_VIEWS.has(view);
-  const tab = view === 'person' || view === 'stranger' ? 'people' : view;
+  if (view === 'questions' || view === 'events') view = 'people';
+  const tab = { person: 'people', stranger: 'people', enroll: 'people' }[view] || view;
   for (const b of $('tabs').querySelectorAll('button')) b.classList.toggle('on', b.dataset.go === tab);
   S.pickResolve?.('stop');   // יציאה מהמסך מבטלת שאלה פתוחה
   freeBlobUrls();
   window.scrollTo(0, 0);
-  const render = { home: renderHome, people: renderPeople, person: renderPerson, stranger: renderStranger, questions: renderQuestions,
-                   events: renderEvents, settings: renderSettings, enroll: startEnroll }[view];
+  const render = { home: renderHome, people: renderPeople, person: renderPerson, stranger: renderStranger,
+                   settings: renderSettings, enroll: startEnroll }[view];
   if (render) await render().catch(err => toast(String(err.message || err), true));
 }
 
@@ -160,6 +163,7 @@ $('restoreBack').onclick = () => go(S.store.key ? 'settings' : 'lock');
 $('lockBtn').onclick = () => {
   stopGuard();
   S.resumeGuard = false;
+  S.strangerMem = [];
   S.store.lock();
   S.gallery = new Gallery();
   go('lock');
@@ -284,10 +288,9 @@ async function refreshGallery() {
   if (S.galleryVersion === S.store.galleryVersion) return;
   S.galleryVersion = S.store.galleryVersion;
   S.gallery = new Gallery(await S.store.gallery());
-  for (const k of ['alert', 'event', 'learn', 'question']) {
+  for (const k of ['alert', 'event', 'learn']) {
     for (const key of Object.keys(S.last[k])) {
-      const pid = +String(key).replace('maybe-', '');
-      if (key !== UNKNOWN && !S.gallery.names.has(pid)) delete S.last[k][key];
+      if (/^\d+$/.test(key) && !S.gallery.names.has(+key)) delete S.last[k][key];
     }
   }
 }
@@ -330,7 +333,7 @@ async function processFrame(source, t = now()) {
     const match = S.gallery.best(vec, cfg.threshold);
     const known = match.pid !== null;
     const unsure = !known && closest.pid !== null && closest.score >= cfg.threshold - UNSURE_MARGIN;
-    results.push({ pid: match.pid, name: match.name, score: match.score, box: face.box, maybe: unsure ? closest.pid : null });
+    results.push({ pid: match.pid, name: match.name, score: match.score, box: face.box, vec, maybe: unsure ? closest.pid : null });
     if (known && cfg.autoLearn && match.score >= AUTO.minScore && Math.min(face.box[2], face.box[3]) >= AUTO.minFace
         && due(S.last.learn, match.pid, t, AUTO.gap)
         && match.score - S.gallery.runnerUp(vec, match.pid) >= AUTO.margin) {
@@ -341,25 +344,54 @@ async function processFrame(source, t = now()) {
     S.last.learn[pid] = t;
     await S.store.addEmbeddings(pid, [vec], SOURCE.AUTO);
   }
-  let clean = null;   // תמונת האירוע נשמרת בלי סימונים
-  // פנים שהמערכת מתלבטת לגביהן נרשמות ראשונות, כדי שתהיה עליהן שאלה
-  for (const r of [...results].sort((a, b) => (a.maybe === null) - (b.maybe === null))) {
-    const key = r.pid ?? (r.maybe !== null ? 'maybe-' + r.maybe : UNKNOWN);
-    const gap = r.pid === null ? Math.min(UNKNOWN_EVENT_GAP, cfg.cooldown) : cfg.cooldown;
-    if (!due(S.last.event, key, t, gap)) continue;
-    S.last.event[key] = t;
-    clean = clean || await toJpeg(source);
-    const eventId = await S.store.addEvent(r.pid, r.score, clean, r.box);
-    if (r.maybe !== null && cfg.ask && due(S.last.question, r.maybe, t, QUESTION_GAP)) {
-      if (await S.store.addQuestion(eventId, r.maybe, r.score)) S.last.question[r.maybe] = t;
+  for (const r of results) {
+    if (r.pid !== null) {
+      // אדם רשום: נשמרים רק השם והשעה, בשביל "נראו לאחרונה". בלי תמונה
+      if (due(S.last.event, r.pid, t, cfg.cooldown)) { S.last.event[r.pid] = t; await S.store.addEvent(r.pid, r.score, null, null); }
+      if (cfg.alertKnown && due(S.last.alert, r.pid, t, cfg.cooldown)) { S.last.alert[r.pid] = t; banner(`✅ זוהה: ${r.name}`, true); }
+      continue;
     }
-    if (!due(S.last.alert, key, t, cfg.cooldown)) continue;
-    S.last.alert[key] = t;
-    if (r.pid === null) { banner('⚠️ אדם לא מוכר'); beep(); }
-    else if (cfg.alertKnown) banner(`✅ זוהה: ${r.name}`, true);
+    // לא מוכר: אותו אדם = אותו ריבוע בדף "אנשים"
+    const m = strangerFor(r.vec);
+    const maybe = cfg.ask && r.maybe !== null && !m.notMaybe.includes(r.maybe) ? r.maybe : null;
+    if (m.n < STRANGER.maxShots && t - m.saved >= STRANGER.gap && Math.min(r.box[2], r.box[3]) >= STRANGER.minFace) {
+      m.n++; m.saved = t;
+      await saveStranger(source, r.box, m.card, maybe);
+    }
+    if (due(S.last.alert, 'card-' + m.card, t, cfg.cooldown)) {
+      S.last.alert['card-' + m.card] = t;
+      banner('⚠️ אדם לא מוכר'); beep();
+    }
   }
   return results;
 }
+
+// מוצא לאיזה ריבוע שייכות פנים לא מוכרות, או פותח ריבוע חדש. הכול בזיכרון בלבד
+function strangerFor(vec) {
+  let best = null, score = ENROLL.samePerson;
+  for (const m of S.strangerMem) {
+    const sc = dot(vec, meanVec(m.vecs));
+    if (sc > score) { score = sc; best = m; }
+  }
+  if (!best) {
+    best = { card: newCard(), vecs: [], n: 0, saved: -1e9, notMaybe: [] };
+    S.strangerMem.push(best);
+  }
+  if (best.vecs.length < 5) best.vecs.push(vec);
+  return best;
+}
+
+// בתחילת שמירה: הריבועים שכבר קיימים נטענים לזיכרון, כדי שאדם שחוזר לא יקבל ריבוע חדש
+async function loadStrangerMem() {
+  S.strangerMem = [];
+  for (const c of (await S.store.strangerCards()).slice(0, 60)) {
+    try {
+      S.strangerMem.push({ card: c.card, vecs: [await embedEvent(c.cover)], n: c.ids.length, saved: -1e9, notMaybe: c.notMaybe });
+    } catch { /* מדלגים */ }
+  }
+}
+
+const forgetCard = card => { S.strangerMem = S.strangerMem.filter(m => m.card !== card); };
 
 async function guardLoop() {
   if (!S.guarding) return;
@@ -390,8 +422,10 @@ async function startGuard() {
     msg($('camMsg'), err.message, false);
     return;
   }
-  S.guarding = true;
   $('stageEmpty').hidden = true;
+  await loadStrangerMem();
+  if (!S.stream) return;   // נעצר בינתיים
+  S.guarding = true;
   S.stream.getVideoTracks()[0]?.addEventListener('ended', () => {
     if (S.guarding) { stopGuard(); msg($('camMsg'), 'המצלמה נותקה. לוחצים שוב "התחלת שמירה"', false); }
   });
@@ -401,6 +435,7 @@ async function startGuard() {
 
 function stopGuard() {
   S.guarding = false;
+  S.strangerMem = [];
   clearTimeout(S.timer);
   if (S.view !== 'enroll') stopCamera();
   const c = $('overlay');
@@ -443,75 +478,11 @@ document.addEventListener('visibilitychange', async () => {
   }
 });
 
-// ---------- מסך ראשי ----------
-// אירועים מקובצים: כרטיס אחד לכל אדם (וכרטיס אחד לכל הלא מוכרים). לחיצה פותחת את כל התמונות שלו
-const openCards = new Set();
+// ---------- מסך שמירה ----------
 const shortTs = iso => {
   const d = new Date(iso), t = d.toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' });
   return d.toDateString() === new Date().toDateString() ? t : `${d.getDate()}.${d.getMonth() + 1} ${t}`;
 };
-const times = n => (n === 1 ? 'פעם אחת' : `${n} פעמים`);
-const MAX_THUMBS_PER_CARD = 60;
-
-async function personCards(events, maxCards = Infinity) {
-  if (!events.length) return '<p class="muted">אין עדיין אירועים.</p>';
-  const groups = new Map();   // לפי הסדר: מי שנראה לאחרונה ראשון
-  for (const e of events) {
-    const key = e.person_id === null ? 'unknown' : String(e.person_id);
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(e);
-  }
-  const cards = [];
-  for (const [key, evs] of [...groups].slice(0, maxCards)) {
-    const last = evs[0];
-    const pid = last.person_id;
-    const name = pid === null ? 'לא מוכרים' : (S.gallery.names.get(pid) || await personName(pid));
-    const cover = evs.find(e => e.hasImage && e.box);
-    const shown = evs.slice(0, MAX_THUMBS_PER_CARD);
-    cards.push(`<details class="card" data-key="${key}"${openCards.has(key) ? ' open' : ''}>
-      <summary class="item"><img ${cover ? `data-thumb="${cover.id}"` : ''} alt="">
-        <div class="grow"><div class="${pid === null ? 'bad' : 'who'}">${esc(name)}</div>
-          <div class="muted">${times(evs.length)} · לאחרונה ${esc(fmt(last.ts))}</div></div>
-        <span class="chev" aria-hidden="true">›</span></summary>
-      <div class="more">
-        <div class="shots">${shown.map(e => `<button type="button" class="shot" ${e.hasImage ? `data-view-event="${e.id}"` : 'disabled'}>
-          <img ${e.hasImage && e.box ? `data-thumb="${e.id}"` : ''} alt=""><span>${esc(shortTs(e.ts))}${e.score != null ? ' · ' + e.score.toFixed(2) : ''}</span></button>`).join('')}</div>
-        ${evs.length > shown.length ? `<p class="muted">ועוד ${evs.length - shown.length} ישנים יותר.</p>` : ''}
-        <div class="row">${pid !== null ? `<button type="button" class="ghost" data-person="${pid}">לדף של ${esc(name)}</button>` : ''}
-          <button type="button" class="danger" data-del-key="${key}">מחיקת התמונות</button></div>
-      </div></details>`);
-  }
-  return `<div class="list">${cards.join('')}</div>`;
-}
-
-// פתיחה של כרטיס טוענת את התמונות שבו, וזוכרת שהוא פתוח גם אחרי רענון
-for (const id of ['recentEvents', 'eventList']) {
-  $(id).addEventListener('toggle', e => {
-    const d = e.target;
-    if (!d.matches?.('details[data-key]')) return;
-    if (d.open) { openCards.add(d.dataset.key); loadThumbs(d); } else openCards.delete(d.dataset.key);
-  }, true);
-}
-
-// התמונות הקטנות נטענות אחרי שהרשימה כבר מוצגת
-async function loadThumbs(container) {
-  const view = S.view;
-  for (const img of container.querySelectorAll('img[data-thumb]')) {
-    if (S.view !== view || !img.isConnected) return;
-    if (img.closest('details:not([open]) .more')) continue;
-    const id = +img.dataset.thumb;
-    img.removeAttribute('data-thumb');
-    try {
-      const ev = await S.store.getEvent(id);
-      const blob = await S.store.eventImage(id);
-      if (!ev?.box || !blob) continue;
-      const bmp = await createImageBitmap(blob);
-      const url = blobUrl(await toJpeg(cropFace(bmp, ev.box, 0.35, 128), 0.85));
-      bmp.close?.();
-      if (img.isConnected) img.src = url; else { URL.revokeObjectURL(url); blobUrls.delete(url); }
-    } catch (err) { console.warn(err); }
-  }
-}
 
 const nameCache = new Map();
 async function personName(pid) {
@@ -534,31 +505,34 @@ async function renderHomeLive(force = false) {
   liveAt = Date.now();
   try {
     const persons = await S.store.listPersons();
-    const q = await S.store.countOpenQuestions();
-    updateQuestionBadge(q);
-    const items = [
-      `<li>מצב: <b>${S.guarding ? 'שומר עכשיו' : 'כבוי'}</b></li>`,
-      `<li>אנשים רשומים: <b>${persons.length}</b></li>`,
-    ];
-    if (q) items.push(`<li class="warn">יש ${q} שאלות "זה אותו אדם?" – <button class="link" data-go="questions">לענות</button></li>`);
-    for (const p of persons.filter(p => !p.samples)) {
-      items.push(`<li class="warn">${esc(p.name)} ממתין/ה ללמידה – <button class="link" data-person="${p.id}">לסמן את התמונות</button></li>`);
+    const cards = await S.store.strangerCards();
+    updateStrangerBadge(cards.length);
+    $('homeLine').innerHTML = `${persons.length === 1 ? 'אדם רשום אחד' : `${persons.length} רשומים`}`
+      + (cards.length ? ` · <button class="link" data-go="people">${cards.length === 1 ? 'לא מוכר אחד מחכה' : `${cards.length} לא מוכרים מחכים`}</button>` : '');
+    const live = new Set(cards.map(c => c.card));
+    const rows = [], seen = new Set();
+    for (const e of await S.store.listEvents(200)) {
+      const key = e.person_id !== null ? 'p' + e.person_id : e.card && live.has(e.card) ? 'c' + e.card : null;
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      if (e.person_id !== null) {
+        rows.push(`<button type="button" class="r" data-person="${e.person_id}"><b>${esc(S.gallery.names.get(e.person_id) || await personName(e.person_id))}</b><span>${esc(shortTs(e.ts))}</span></button>`);
+      } else {
+        rows.push(`<button type="button" class="r unknown" data-card="${esc(e.card)}"><b>לא מוכר</b><span>${esc(shortTs(e.ts))}</span></button>`);
+      }
+      if (rows.length >= 5) break;
     }
-    $('statusList').innerHTML = items.join('');
-    const html = await personCards(await S.store.listEvents(500), 5);
-    const old = [...$('recentEvents').querySelectorAll('img[src^="blob:"]')].map(i => i.src);
-    $('recentEvents').innerHTML = html;
-    old.forEach(u => { URL.revokeObjectURL(u); blobUrls.delete(u); });
-    await loadThumbs($('recentEvents'));
+    $('recentList').innerHTML = rows.length ? `<div class="recent">${rows.join('')}</div>`
+      : '<p class="muted">עוד אף אחד. מתחילים שמירה, ומי שעובר מול המצלמה יופיע כאן.</p>';
   } finally {
     liveBusy = false;
     if (liveAgain) { liveAgain = false; renderHomeLive(true); }
   }
 }
 
-function updateQuestionBadge(n) {
-  $('qCount').textContent = n;
-  $('qCount').hidden = !n;
+function updateStrangerBadge(n) {
+  $('strCount').textContent = n;
+  $('strCount').hidden = !n;
 }
 
 document.addEventListener('click', e => {
@@ -568,41 +542,20 @@ document.addEventListener('click', e => {
   if (st) { S.cardId = st.dataset.card; go('stranger'); }
   const v = e.target.closest('[data-view-event]');
   if (v) viewEvent(+v.dataset.viewEvent);
-  const d = e.target.closest('[data-del-key]');
-  if (d) deleteCard(d.dataset.delKey);
+  const y = e.target.closest('[data-yes]');
+  if (y) answerMaybe(y.dataset.yes, true);
+  const n = e.target.closest('[data-no]');
+  if (n) answerMaybe(n.dataset.no, false);
 });
 
-const eventKey = e => (e.person_id === null ? 'unknown' : String(e.person_id));
-
-async function refreshAfterDelete() {
-  updateQuestionBadge(await S.store.countOpenQuestions());
-  if (S.view === 'events') await renderEvents();
-  else if (S.view === 'home') await renderHomeLive(true);
-}
-
-async function deleteShots(ids, text) {
-  if (!ids.length) return toast('אין תמונות למחיקה', true);
-  if (!(await ask(text, 'מחיקה'))) return;
-  await S.store.deleteEvents(ids);
-  toast(ids.length === 1 ? 'התמונה נמחקה' : `${ids.length} תמונות נמחקו`);
-  await refreshAfterDelete();
-}
-
-async function deleteCard(key) {
-  const ids = (await S.store.listEvents(1e6)).filter(e => eventKey(e) === key).map(e => e.id);
-  const name = key === 'unknown' ? 'הלא מוכרים' : await personName(+key);
-  await deleteShots(ids, `למחוק את כל ${ids.length} התמונות של ${name} מהיומן? אי אפשר לבטל את זה.`);
-}
-
-$('deleteAllShots').onclick = async () => {
-  const ids = (await S.store.listEvents(1e6)).map(e => e.id);
-  await deleteShots(ids, `למחוק את כל ${ids.length} התמונות שנשמרו ביומן? האנשים הרשומים וחתימות הפנים שלהם נשארים. אי אפשר לבטל את זה.`);
-};
 
 $('viewerDelete').onclick = async () => {
   const id = S.viewing;
   $('viewer').hidden = true;
-  if (id) await deleteShots([id], 'למחוק את התמונה הזאת? אי אפשר לבטל את זה.');
+  if (!id || !(await ask('למחוק את התמונה הזאת? אי אפשר לבטל את זה.', 'מחיקה'))) return;
+  await S.store.deleteEvents([id]);
+  toast('התמונה נמחקה');
+  if (S.view === 'stranger') await renderStranger();
 };
 
 async function viewEvent(id) {
@@ -635,8 +588,10 @@ function consentText(name) {
 }
 
 function enrollStep(n) {
-  for (let i = 1; i <= 4; i++) $('e' + i).hidden = i !== n;
-  [...$('enrollSteps').children].forEach((li, i) => { li.className = i + 1 < n ? 'done' : i + 1 === n ? 'on' : ''; });
+  $('e1').hidden = n !== 1;
+  $('e3').hidden = n !== 3;
+  const at = n === 1 ? 0 : 1;
+  [...$('enrollSteps').children].forEach((li, i) => { li.className = i < at ? 'done' : i === at ? 'on' : ''; });
   document.querySelectorAll('.eNameOut').forEach(el => { el.textContent = S.enroll?.name || ''; });
 }
 
@@ -645,7 +600,9 @@ async function startEnroll() {
   S.enroll = { step: 1, name: '', signature: null, consent: '', vecs: [], thumb: null, card: S.enrollCard || null };
   S.enrollCard = null;
   $('eName').value = '';
-  $('eIdentity').checked = false;
+  $('eRead').checked = false;
+  $('consentText').textContent = consentText('________');
+  clearPad();
   $('e1From').hidden = !S.enroll.card;
   if (S.enroll.card) {
     const card = (await S.store.strangerCards()).find(c => c.card === S.enroll.card);
@@ -662,39 +619,26 @@ const enrollMin = p => (p?.card ? 1 : ENROLL.min);
 // אחרי החתימה: קולטים את הפנים של האדם מהתמונות שלו ברשימת "לא מוכרים"
 async function enrollFromCard(p) {
   const card = (await S.store.strangerCards()).find(c => c.card === p.card);
-  if (!card) { p.card = null; updateEnrollCount(); return msg($('e3Msg'), 'התמונות של האדם הזה כבר נמחקו. אפשר להוסיף תמונות אחרות', false); }
-  $('e3Busy').hidden = false;
-  $('e3Busy').textContent = 'קולט את הפנים מהתמונה…';
+  if (!card) { p.card = null; updateEnrollCount(); msg($('e3Msg'), 'התמונות של האדם הזה כבר נמחקו. צריך להוסיף תמונות', false); return 0; }
+  toast('קולט את הפנים מהתמונה…');
   const vecs = [], ids = [];
   try {
     for (const id of card.ids.slice(0, ENROLL.max)) {
       try { vecs.push(await embedEvent(id)); ids.push(id); }
       catch (err) { if (!(err instanceof LearnError)) throw err; }
     }
-  } finally { $('e3Busy').hidden = true; }
-  if (S.enroll !== p) return;
+  } catch (err) { throw err; }
+  if (S.enroll !== p) return 0;
   p.vecs.push(...vecs);
   p.cardIds = card.ids;
   if (!p.thumb) p.thumb = (await eventFace(ids[0] ?? card.cover))?.toDataURL('image/jpeg', 0.85) || null;
   if (!vecs.length) p.card = null;   // לא הצליח – צריך תמונות רגילות
   updateEnrollCount();
-  msg($('e3Msg'), vecs.length
-    ? `${taken(vecs.length)} מהתמונה. אפשר להמשיך לאישור. עוד תמונות (גלריה או צילום) ישפרו את הזיהוי.`
-    : 'לא הצלחתי לקלוט את הפנים מהתמונה. צריך להוסיף תמונות אחרות.', vecs.length > 0);
+  if (!vecs.length) msg($('e3Msg'), 'לא הצלחתי לקלוט את הפנים מהתמונה. צריך להוסיף תמונות אחרות.', false);
+  return vecs.length;
 }
 
-$('e1Form').addEventListener('submit', e => {
-  e.preventDefault();
-  const name = $('eName').value.trim();
-  if (!name) return toast('צריך להקליד שם', true);
-  if (!$('eIdentity').checked) return toast('צריך לאשר שוידאת את זהות האדם', true);
-  Object.assign(S.enroll, { name, step: 2 });
-  $('e2Name').textContent = name;
-  $('consentText').textContent = consentText(name);
-  $('eRead').checked = false;
-  clearPad();
-  enrollStep(2);
-});
+$('eName').addEventListener('input', () => { $('consentText').textContent = consentText($('eName').value.trim() || '________'); });
 
 // משטח החתימה
 const pad = $('pad'), pctx = pad.getContext('2d');
@@ -717,15 +661,24 @@ function signatureIsDrawn() {
   return ink > 150;
 }
 
-$('e2Next').onclick = () => {
-  if (!$('eRead').checked) return toast('צריך לסמן שההסבר נקרא', true);
+$('e1Next').onclick = async () => {
+  const p = S.enroll;
+  const name = $('eName').value.trim();
+  if (!name) return toast('צריך להקליד שם', true);
+  if (!$('eRead').checked) return toast('צריך לסמן שהאדם קרא ומסכים', true);
   if (!signatureIsDrawn()) return toast('החתימה ריקה. צריך לחתום בתוך המסגרת', true);
-  Object.assign(S.enroll, { signature: pad.toDataURL('image/png'), consent: $('consentText').textContent, step: 3 });
+  Object.assign(p, { name, signature: pad.toDataURL('image/png'), consent: consentText(name), step: 3 });
   $('e3Cam').hidden = true;
   $('e3Msg').textContent = '';
   updateEnrollCount();
-  enrollStep(3);
-  if (S.enroll.card) enrollFromCard(S.enroll).catch(err => { console.error(err); toast('משהו השתבש בקליטת הפנים מהתמונה', true); });
+  if (p.card) {   // מאדם מהרשימה: הפנים כבר יש, שומרים מיד
+    $('e1Next').disabled = true;
+    try {
+      if (await enrollFromCard(p) && S.enroll === p) return await finishEnroll(p);
+    } catch (err) { console.error(err); toast('משהו השתבש בקליטת הפנים מהתמונה', true); }
+    finally { $('e1Next').disabled = false; }
+  }
+  if (S.enroll === p) enrollStep(3);
 };
 
 $('e3Later').onclick = async () => {
@@ -733,7 +686,7 @@ $('e3Later').onclick = async () => {
   if (!p?.signature) return toast('קודם חותמים על ההסכמה', true);
   const id = await S.store.addPerson({ name: p.name, signature: p.signature, consent: p.consent, identityChecked: true }, [], true);
   S.enroll = null;
-  toast(`${p.name} נרשם/ה. כשיעבור/תעבור מול המצלמה, מסמנים כאן את התמונות שלו/ה`);
+  toast(`${p.name} נרשם/ה. כשיעבור/תעבור מול המצלמה, יופיע/תופיע ב"לא מוכרים" – לוחצים ובוחרים את השם`);
   S.personId = id;
   go('person');
 };
@@ -773,35 +726,30 @@ function updateEnrollCount() {
 $('e3Next').onclick = async () => {
   const p = S.enroll;
   if (!p || p.vecs.length < enrollMin(p)) return toast(`צריך לפחות ${enrollMin(p)} תמונות טובות`, true);
-  stopEnrollCamera();
-  await refreshGallery();
-  const mean = normalize(p.vecs.reduce((acc, v) => acc.map((x, i) => x + v[i]), new Float32Array(128)));
-  p.dup = S.gallery.best(mean, S.settings.threshold);
-  p.step = 4;
-  $('e4Thumb').src = p.thumb;
-  $('e4Info').textContent = `${p.vecs.length} תמונות נקלטו. החתימה התקבלה.`;
-  $('e4Dup').hidden = p.dup.pid === null;
-  $('e4NotDupLabel').hidden = p.dup.pid === null;
-  if (p.dup.pid !== null) $('e4Dup').textContent = `שימו לב: הפנים דומות מאוד לאדם שכבר רשום – ${p.dup.name} (#${p.dup.pid}), ציון ${p.dup.score.toFixed(2)}.`;
-  $('e4Confirm').checked = $('e4NotDup').checked = false;
-  enrollStep(4);
+  await finishEnroll(p);
 };
 
-$('e4Save').onclick = async () => {
-  const p = S.enroll;
-  if (!p) return;
-  if (!$('e4Confirm').checked) return toast('צריך לסמן שהשם והתמונה שייכים לאותו אדם', true);
-  if (p.dup.pid !== null && !$('e4NotDup').checked) return toast('הפנים דומות לאדם שכבר רשום. צריך לאשר שזה אדם אחר', true);
+// שמירה. אם הפנים דומות לאדם שכבר רשום – שואלים קודם
+async function finishEnroll(p) {
+  stopEnrollCamera();
+  await refreshGallery();
+  const dup = S.gallery.best(meanVec(p.vecs), S.settings.threshold);
+  if (dup.pid !== null && !(await ask(`הפנים דומות מאוד ל${dup.name}, שכבר רשום/ה. זה אדם אחר?`, 'כן, אדם אחר'))) {
+    toast('הרישום לא נשמר. אם זה אותו אדם, אפשר לשייך אותו בדף שלו ב"לא מוכרים"', true);
+    return;
+  }
+  if (S.enroll !== p) return;
   const id = await S.store.addPerson({ name: p.name, signature: p.signature, consent: p.consent, identityChecked: true }, p.vecs);
-  if (p.dup.pid !== null) await S.store.audit('אישור רישום למרות דמיון', `מספר רישום ${id} דומה למספר ${p.dup.pid}`);
+  if (dup.pid !== null) await S.store.audit('אישור רישום למרות דמיון', `מספר רישום ${id} דומה למספר ${dup.pid}`);
   if (p.cardIds?.length) {   // התמונות שלו מ"לא מוכרים" עוברות אליו
     await S.store.assignEvents(p.cardIds, id);
     await S.store.audit('רישום אדם מתמונה', `מספר רישום ${id}`);
+    forgetCard(p.card);
   }
   S.enroll = null;
-  toast(`${p.name} נרשם/ה. מספר רישום ${id}. התמונות עצמן לא נשמרו`);
+  toast(`${p.name} נרשם/ה. מעכשיו המערכת מזהה אותו/ה`);
   go('people');
-};
+}
 
 function stopEnrollCamera() {
   $('video2').srcObject = null;
@@ -1001,7 +949,7 @@ async function choose(found, existing, selfPid, limit, stats, ask) {
 // כל אדם מקבל דף משלו (card). נמחק לבד בתום התקופה, ואפשר לרשום אותו אחרי שהסכים וחתם.
 const newCard = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
-async function saveStranger(canvas, box, card) {
+async function saveStranger(canvas, box, card, maybe = null) {
   const [x, y, w, h] = box;
   const side = 3 * Math.max(w, h);
   const out = Math.round(Math.min(640, Math.max(320, side)));   // מספיק גדול כדי ללמוד ממנה אחר כך
@@ -1012,7 +960,8 @@ async function saveStranger(canvas, box, card) {
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, out, out);
   ctx.drawImage(canvas, sx, sy, side, side, 0, 0, out, out);
-  await S.store.addEvent(null, null, await toJpeg(c, 0.85), [(x - sx) * k, (y - sy) * k, w * k, h * k].map(Math.round), { card });
+  await S.store.addEvent(null, null, await toJpeg(c, 0.85), [(x - sx) * k, (y - sy) * k, w * k, h * k].map(Math.round),
+    maybe !== null ? { card, maybe } : { card });
 }
 
 async function addUnknowns(unknowns) {
@@ -1093,8 +1042,8 @@ async function findStrangers(files, busyEl) {
     if (groups.length) await S.store.audit('הוספת "לא מוכרים" מתמונה', `${fresh} חדשים${old ? `, ${old} קיימים` : ''}`);
     faces.length = 0;
     const parts = [];
-    if (fresh) parts.push(fresh === 1 ? 'נמצא אדם לא מוכר אחד. יש לו דף משלו למטה' : `נמצאו ${fresh} אנשים לא מוכרים. לכל אחד דף משלו למטה`);
-    if (old) parts.push(old === 1 ? 'אדם אחד כבר היה ברשימה, והתמונה נוספה לדף שלו' : `${old} אנשים כבר היו ברשימה, והתמונה נוספה לדף שלהם`);
+    if (fresh) parts.push(fresh === 1 ? 'נמצא אדם לא מוכר אחד. הוא מופיע למטה' : `נמצאו ${fresh} אנשים לא מוכרים. הם מופיעים למטה`);
+    if (old) parts.push(old === 1 ? 'אדם אחד כבר היה ברשימה, והתמונה נוספה אליו' : `${old} אנשים כבר היו ברשימה, והתמונה נוספה אליהם`);
     if (!groups.length && (known.size || st.noFace || st.small)) parts.push('לא נמצאו אנשים לא מוכרים');
     if (known.size) parts.push(`זוהו אנשים רשומים: ${[...known.keys()].join(', ')}`);
     const inN = n => (n === 1 ? 'באחת התמונות' : `ב-${n} תמונות`);
@@ -1128,27 +1077,68 @@ $('strPhotosIn').onchange = async () => {
 };
 
 async function renderStrangers() {
+  await refreshGallery();
   const cards = await S.store.strangerCards();
-  $('strList').innerHTML = cards.length ? `<div class="strangers">${cards.map(c => `
-    <button type="button" class="stranger" data-card="${esc(c.card)}"><img data-face-of="${c.cover}" alt="">
-      <b>אדם לא מוכר</b><span>${c.ids.length === 1 ? 'תמונה אחת' : `${c.ids.length} תמונות`}</span><span>נוסף ${esc(shortDay(c.first))}</span></button>`).join('')}</div>`
-    : '';
-  for (const img of $('strList').querySelectorAll('img[data-face-of]')) {
-    const face = await eventFace(+img.dataset.faceOf, 0.4, 176);
-    if (face) img.src = blobUrl(await toJpeg(face, 0.85));
+  const names = new Map((await S.store.listPersons()).map(p => [p.id, p.name]));
+  updateStrangerBadge(cards.length);
+  $('strTitle').textContent = cards.length ? `לא מוכרים (${cards.length})` : 'לא מוכרים';
+  const html = [];
+  for (const c of cards) {
+    const maybeName = c.maybe !== null ? names.get(c.maybe) || null : null;
+    html.push(`<div class="stranger${maybeName ? ' maybe' : ''}">
+      <button type="button" data-card="${esc(c.card)}"><img data-face-of="${c.cover}" alt="">
+        <b>לא מוכר</b><span>${c.ids.length === 1 ? 'תמונה אחת' : `${c.ids.length} תמונות`} · ${esc(shortDay(c.ts))}</span></button>
+      ${maybeName ? `<div class="ask">אולי ${esc(maybeName)}?</div>
+        <div class="yn"><button type="button" data-yes="${esc(c.card)}">כן</button><button type="button" class="ghost" data-no="${esc(c.card)}">לא</button></div>` : ''}
+    </div>`);
   }
+  $('strList').innerHTML = cards.length ? `<div class="strangers">${html.join('')}</div>`
+    : '<p class="muted">אין כרגע. מי שהמצלמה לא מכירה, ואנשים מתמונה שתוסיף, יופיעו כאן.</p>';
+  for (const img of $('strList').querySelectorAll('img[data-face-of]')) {
+    const face = await eventFace(+img.dataset.faceOf, 0.4, 192);
+    if (face && img.isConnected) img.src = blobUrl(await toJpeg(face, 0.85));
+  }
+}
+
+// "אולי זה X?" – כן: התמונות עוברות אליו והמערכת לומדת. לא: ההצעה יורדת
+async function answerMaybe(cardId, yes) {
+  const card = (await S.store.strangerCards()).find(c => c.card === cardId);
+  if (!card || card.maybe === null) return;
+  const pid = card.maybe, name = await personName(pid);
+  if (yes) {
+    try {
+      await learnFromEvents(pid, card.ids.slice(0, LEARN.maxPick), true);
+      if (card.ids.length > LEARN.maxPick) await S.store.assignEvents(card.ids.slice(LEARN.maxPick), pid);
+      forgetCard(cardId);
+      toast(`תודה. מעכשיו המערכת תזהה את ${name} טוב יותר`);
+    } catch (err) {
+      if (!(err instanceof LearnError)) { console.error(err); return toast('משהו השתבש. אפשר לנסות שוב', true); }
+      return toast(err.message, true);
+    }
+  } else {
+    await S.store.clearMaybe(card.ids, pid);
+    const m = S.strangerMem.find(x => x.card === cardId);
+    if (m) m.notMaybe.push(pid);
+    toast('בסדר. הוא נשאר ברשימת הלא מוכרים');
+  }
+  if (S.view === 'people') await renderPeople();
+  else if (S.view === 'stranger') await (yes ? go('people') : renderStranger());
 }
 
 const shortDay = iso => new Date(iso).toLocaleDateString('he-IL', { day: 'numeric', month: 'numeric' });
 
 async function renderStranger() {
+  await refreshGallery();
   const card = (await S.store.strangerCards()).find(c => c.card === S.cardId);
   if (!card) return go('people');
   S.strangerIds = card.ids;
+  const maybeName = card.maybe !== null ? (await S.store.person(card.maybe))?.name || null : null;
+  $('stMaybe').hidden = !maybeName;
+  if (maybeName) $('stMaybeText').textContent = `אולי זה ${maybeName}?`;
+  $('stShotsTitle').textContent = card.ids.length === 1 ? 'התמונה שלו' : `כל התמונות שלו (${card.ids.length})`;
   const face = await eventFace(card.cover, 0.4, 240);
   $('stFace').src = face ? blobUrl(await toJpeg(face, 0.85)) : '';
-  $('stInfo').textContent = `${card.ids.length === 1 ? 'תמונה אחת' : `${card.ids.length} תמונות`}, נוסף ב-${fmt(card.first)}. `
-    + `נשמרת רק תמונה, בלי חתימת פנים. אם לא נרשם, הוא יימחק לבד אחרי ${S.settings.retention} ימים.`;
+  $('stInfo').textContent = `נראה לראשונה ב-${fmt(card.first)}. אם לא רושמים אותו, הוא יימחק לבד אחרי ${S.settings.retention} ימים.`;
   const persons = await S.store.listPersons();
   $('stPerson').innerHTML = '<option value="">בוחרים אדם רשום…</option>'
     + persons.map(p => `<option value="${p.id}">${esc(p.name)} #${p.id}</option>`).join('');
@@ -1160,6 +1150,9 @@ async function renderStranger() {
   }
   $('stShots').innerHTML = cells.join('');
 }
+
+$('stYes').onclick = () => answerMaybe(S.cardId, true);
+$('stNo').onclick = () => answerMaybe(S.cardId, false);
 
 $('stEnroll').onclick = () => {
   if (!S.cardId) return;
@@ -1178,6 +1171,7 @@ $('stAssign').onclick = async () => {
     $('stAssign').disabled = true;
     await learnFromEvents(pid, ids.slice(0, LEARN.maxPick));
     if (ids.length > LEARN.maxPick) await S.store.assignEvents(ids.slice(LEARN.maxPick), pid);
+    forgetCard(S.cardId);
     toast(`התמונות שויכו ל${name}`);
     S.personId = pid;
     go('person');
@@ -1190,6 +1184,7 @@ $('stAssign').onclick = async () => {
 $('stDelete').onclick = async () => {
   if (!(await ask('למחוק את האדם הזה ואת התמונות שלו מהרשימה? אי אפשר לבטל את זה.', 'מחיקה'))) return;
   await S.store.deleteEvents(S.strangerIds || []);
+  forgetCard(S.cardId);
   toast('נמחק');
   go('people');
 };
@@ -1258,7 +1253,7 @@ const enrollUpload = bindUpload('e3', {
   ready() {
     if (!S.enroll?.signature) { toast('אי אפשר להוסיף תמונות לפני החתימה על ההסכמה', true); return false; }
     if (uploadBusy) { toast('רגע, עוד בודק את התמונות הקודמות', true); return false; }
-    if (S.enroll.vecs.length >= ENROLL.max) { msg($('e3Msg'), `יש כבר ${ENROLL.max} תמונות. אפשר להמשיך לאישור`, true); return false; }
+    if (S.enroll.vecs.length >= ENROLL.max) { msg($('e3Msg'), `יש כבר ${ENROLL.max} תמונות. אפשר ללחוץ "שמירה"`, true); return false; }
     return true;
   },
   async run(kind, files) {
@@ -1276,7 +1271,7 @@ const enrollUpload = bindUpload('e3', {
     updateEnrollCount();
     const left = enrollMin(p) - p.vecs.length;
     const head = keep.length ? `${taken(keep.length)}.` : 'לא נקלטה תמונה.';
-    const tail = left <= 0 ? ' אפשר להמשיך לאישור, או להוסיף עוד.'
+    const tail = left <= 0 ? ' אפשר ללחוץ "שמירה", או להוסיף עוד.'
       : ` צריך עוד ${left === 1 ? 'תמונה אחת' : left}${kind === 'snap' ? ', מזווית קצת אחרת' : ''}.`;
     msg($('e3Msg'), `${head}${report ? ' ' + report + '.' : ''}${tail}`, keep.length > 0);
   },
@@ -1284,7 +1279,6 @@ const enrollUpload = bindUpload('e3', {
 
 bindUpload('p', {
   ready() {
-    if (!$('pUpConfirm').checked) { toast('קודם מסמנים שהתמונות הן של האדם הזה', true); return false; }
     if (uploadBusy) { toast('רגע, עוד בודק את התמונות הקודמות', true); return false; }
     return true;
   },
@@ -1310,10 +1304,10 @@ bindUpload('p', {
 async function renderPeople() {
   const persons = await S.store.listPersons();
   $('peopleList').innerHTML = persons.length ? `<div class="list">${persons.map(p => `
-    <div class="item"><div class="grow"><div class="who">${esc(p.name)} <span class="muted">#${p.id}</span></div>
-      <div class="muted">${p.samples ? `${p.samples} חתימות פנים` : '<span class="bad">ממתין ללמידה</span>'} · נרשם ${esc(fmt(p.approved_at))}</div></div>
+    <div class="item"><div class="grow"><div class="who">${esc(p.name)}</div>
+      <div class="muted">${p.samples ? 'מזוהה' : '<span class="bad">ממתין – עוד לא מזוהה</span>'}</div></div>
       <button class="ghost" data-person="${p.id}">פתיחה</button></div>`).join('')}</div>`
-    : '<p class="muted">אין עדיין אנשים רשומים.</p>';
+    : '<p class="muted">אין עדיין. לוחצים "+ רישום אדם".</p>';
   $('strMsg').textContent = '';
   await renderStrangers();
 }
@@ -1322,49 +1316,23 @@ async function renderPerson() {
   const p = await S.store.person(S.personId);
   if (!p) return go('people');
   nameCache.set(p.id, p.name);
-  $('pName').textContent = `${p.name} #${p.id}`;
+  $('pName').textContent = p.name;
   const parts = [];
-  if (p.sources.enroll) parts.push(`${p.sources.enroll} מההרשמה`);
-  if (p.sources.camera) parts.push(`${p.sources.camera} שסומנו מהמצלמה`);
+  if (p.sources.enroll) parts.push(`${p.sources.enroll} מהרישום`);
+  if (p.sources.camera) parts.push(`${p.sources.camera} מהמצלמה`);
   if (p.sources.upload) parts.push(`${p.sources.upload} מתמונות או סרטון`);
   if (p.sources.auto) parts.push(`${p.sources.auto} שהמערכת למדה לבד`);
-  $('pInfo').textContent = `נרשם על ידי ${ADMIN} ב-${fmt(p.approved_at)}.` + (p.samples ? ` ${p.samples} חתימות פנים שמורות (מספרים בלבד, בלי תמונות): ${parts.join(' · ')}.` : '');
-  $('pWaiting').hidden = !!p.samples;
-  $('pWaiting').textContent = `ממתין ללמידה. המערכת עוד לא מכירה את הפנים של ${p.name}. כשהוא/היא יעבור/תעבור מול המצלמה בזמן שמירה, הפנים יופיעו למטה – מסמנים אותן ומאשרים.`;
-  $('pLearnTitle').textContent = p.samples ? 'הוספת תמונות מהמצלמה (לשיפור הזיהוי)' : 'לימוד הפנים מהמצלמה';
-  $('pConfirmText').textContent = `אלה התמונות של ${p.name}, ואני מאשר/ת את הלימוד`;
-  $('pConfirm').checked = false;
-  $('pConsent').textContent = p.consent;
-  $('pUpConfirmText').textContent = `אני בוחר/ת תמונות או סרטון שבהם מופיע/ה ${p.name}`;
-  $('pUpConfirm').checked = false;
+  $('pInfo').textContent = `מספר רישום ${p.id}. נרשם ב-${fmt(p.approved_at)}.`
+    + (p.samples ? ` ${p.samples} דוגמאות פנים שמורות (מספרים בלבד, בלי תמונות): ${parts.join(' · ')}.` : '');
+  $('pStatus').className = 'flash ' + (p.samples ? 'ok' : 'error');
+  $('pStatus').textContent = p.samples
+    ? `המערכת מזהה את ${p.name}.`
+    : `עוד לא מזוהה. כש${p.name} יעבור מול המצלמה, הוא יופיע ב"לא מוכרים" בדף האנשים: לוחצים עליו ← "זה מישהו רשום" ← ${p.name}. או מוסיפים כאן תמונה שלו.`;
+  $('pPhotos').textContent = `תמונות של ${p.name} מהגלריה`;
   $('pUpMsg').textContent = '';
+  $('pConsent').textContent = p.consent;
   $('pSignature').src = p.signature;
-  const faces = await S.store.unknownFaces();
-  $('pLearnForm').hidden = !faces.length;
-  if (!faces.length) {
-    $('pLearnHelp').textContent = `אין עדיין פנים לא מוכרות מהימים האחרונים. מפעילים שמירה, ${p.name} עובר/ת מול המצלמה, ואז חוזרים לדף הזה.`;
-    $('pFaces').innerHTML = '';
-    return;
-  }
-  $('pLearnHelp').textContent = `אלה פנים שהמצלמה ראתה ב-7 הימים האחרונים ולא זיהתה. מסמנים רק את התמונות של ${p.name} (עד ${LEARN.maxPick}). מומלץ 3-5 תמונות, מכמה מעברים שונים.`;
-  const cells = [];
-  for (const e of faces) {
-    const blob = await S.store.eventImage(e.id);
-    if (!blob) continue;
-    const bmp = await createImageBitmap(blob);
-    const url = blobUrl(await toJpeg(cropFace(bmp, e.box, 0.4, 160), 0.85));
-    bmp.close?.();
-    cells.push(`<label class="face-pick"><input type="checkbox" name="pick" value="${e.id}"><img src="${url}" alt=""><span class="muted">${esc(fmt(e.ts))}</span></label>`);
-  }
-  $('pFaces').innerHTML = cells.join('');
 }
-
-$('pFaces').addEventListener('change', e => {
-  if (e.target.name === 'pick' && $('pFaces').querySelectorAll('input:checked').length > LEARN.maxPick) {
-    e.target.checked = false;
-    toast(`אפשר לסמן עד ${LEARN.maxPick} תמונות`, true);
-  }
-});
 
 class LearnError extends Error {}
 
@@ -1413,19 +1381,6 @@ async function learnFromEvents(pid, ids, fromQuestion = false) {
   return vecs.length;
 }
 
-$('pLearnBtn').onclick = async () => {
-  try {
-    if (!$('pConfirm').checked) throw new LearnError('צריך לסמן שאלה התמונות של האדם הזה');
-    const ids = [...$('pFaces').querySelectorAll('input:checked')].map(i => +i.value);
-    $('pLearnBtn').disabled = true;
-    const n = await learnFromEvents(S.personId, ids);
-    toast(`נלמדו ${n} תמונות. מעכשיו המערכת תזהה את ${await personName(S.personId)}`);
-    await renderPerson();
-  } catch (err) {
-    toast(err.message, true);
-  } finally { $('pLearnBtn').disabled = false; }
-};
-
 $('pDelete').onclick = async () => {
   const name = await personName(S.personId);
   if (!(await ask(`למחוק את ${name} וכל המידע שלו? אי אפשר לבטל את זה.`, 'מחיקה'))) return;
@@ -1434,64 +1389,6 @@ $('pDelete').onclick = async () => {
   toast(`מספר רישום ${S.personId} נמחק עם כל המידע שלו`);
   go('people');
 };
-
-// ---------- שאלות ----------
-async function renderQuestions() {
-  const qs = await S.store.openQuestions();
-  updateQuestionBadge(qs.length);
-  if (!qs.length) { $('questionList').innerHTML = '<p class="muted">אין כרגע שאלות פתוחות.</p>'; return; }
-  const rows = [];
-  for (const q of qs) {
-    const ev = await S.store.getEvent(q.event_id);
-    const blob = await S.store.eventImage(q.event_id);
-    let url = '';
-    if (ev?.box && blob) {
-      const bmp = await createImageBitmap(blob);
-      url = blobUrl(await toJpeg(cropFace(bmp, ev.box, 0.4, 200), 0.85));
-      bmp.close?.();
-    }
-    rows.push(`<div class="item"><img src="${url}" alt="" style="width:96px;height:96px">
-      <div class="grow"><div class="who">זה ${esc(q.name)} <span class="muted">#${q.person_id}</span>?</div>
-      <div class="muted">${esc(fmt(q.ts))} · דמיון ${q.score.toFixed(2)}</div>
-      <div class="row"><button data-answer="yes" data-q="${q.id}">כן</button>
-        <button class="ghost" data-answer="no" data-q="${q.id}">לא</button>
-        <button class="link" data-answer="skip" data-q="${q.id}">לא יודע/ת</button></div></div></div>`);
-  }
-  $('questionList').innerHTML = `<div class="list">${rows.join('')}</div>`;
-}
-
-$('questionList').addEventListener('click', async e => {
-  const b = e.target.closest('[data-answer]');
-  if (!b) return;
-  const q = await S.store.getQuestion(+b.dataset.q);
-  if (!q) { toast('השאלה כבר נענתה', true); return renderQuestions(); }
-  const name = await personName(q.person_id);
-  if (b.dataset.answer === 'yes') {
-    try {
-      await learnFromEvents(q.person_id, [q.event_id], true);
-      await S.store.closeQuestion(q.id, 'yes');
-      toast(`תודה. התמונה נשמרה כדוגמה נוספת של ${name}`);
-    } catch (err) {
-      await S.store.closeQuestion(q.id, 'error');
-      toast(`לא נלמד: ${err.message}`, true);
-    }
-  } else {
-    await S.store.closeQuestion(q.id, b.dataset.answer);
-    toast('תודה. שום דבר לא נשמר');
-  }
-  renderQuestions();
-});
-
-// ---------- יומן ----------
-async function renderEvents() {
-  await refreshGallery();
-  $('retentionNote').textContent = `אירועים ותמונות נמחקים לבד אחרי ${S.settings.retention} ימים.`;
-  $('eventList').innerHTML = await personCards(await S.store.listEvents(2000));
-  const audit = await S.store.listAudit(100);
-  $('auditList').innerHTML = `<div class="list">${audit.map(a => `<div class="item"><div class="grow">
-    <div class="who">${esc(a.action)}</div><div class="muted">${esc(fmt(a.ts))}${a.details ? ' · ' + esc(a.details) : ''}</div></div></div>`).join('')}</div>`;
-  loadThumbs($('eventList'));
-}
 
 // ---------- הגדרות ----------
 const FIELDS = { sThreshold: 'threshold', sInterval: 'interval', sRetention: 'retention', sCooldown: 'cooldown',
@@ -1516,7 +1413,20 @@ async function renderSettings() {
   for (const [id, k] of Object.entries(FIELDS)) $(id).value = S.settings[k];
   for (const [id, k] of Object.entries(CHECKS)) $(id).checked = !!S.settings[k];
   $('backupMsg').textContent = '';
+  const audit = await S.store.listAudit(100);
+  $('auditList').innerHTML = `<div class="list">${audit.map(a => `<div class="item"><div class="grow">
+    <div class="who">${esc(a.action)}</div><div class="muted">${esc(fmt(a.ts))}${a.details ? ' · ' + esc(a.details) : ''}</div></div></div>`).join('')}</div>`;
 }
+
+$('deleteStrangers').onclick = async () => {
+  const ids = (await S.store.listEvents(1e6)).map(e => e.id);
+  if (!ids.length) return toast('אין מה למחוק');
+  if (!(await ask('למחוק את כל הלא מוכרים ואת רשימת "נראו לאחרונה"? האנשים הרשומים נשארים. אי אפשר לבטל את זה.', 'מחיקה'))) return;
+  await S.store.deleteEvents(ids);
+  S.strangerMem = [];
+  updateStrangerBadge(0);
+  toast('נמחק');
+};
 
 $('settingsForm').addEventListener('submit', async e => {
   e.preventDefault();

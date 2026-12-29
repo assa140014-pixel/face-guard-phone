@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>שומר פנים – טלפון</title>
-<meta name="claude:search" content="אפליקציית זיהוי פנים שרצה כולה בדפדפן של הטלפון, עם המצלמה שלו. מנהל רושם אנשים שחתמו על הסכמה, עם צילום, תמונות מהגלריה או סרטון קצר, והמערכת מזהה אותם בשמם ומסמנת כל אדם אחר כלא מוכר, עם יומן אירועים ושאלות כשהיא לא בטוחה. עובד בטלפון ובמחשב. מסך בעברית עם תצוגת מצלמה חיה ומסגרות ירוקות ואדומות סביב פנים. דומה למערכת אבטחה ביתית או לשומר כניסה.">
+<meta name="claude:search" content="אפליקציית זיהוי פנים שרצה כולה בדפדפן של הטלפון, עם המצלמה שלו. מנהל רושם אנשים שחתמו על הסכמה, עם צילום, תמונות מהגלריה או סרטון קצר, והמערכת מזהה אותם בשמם ומסמנת כל אדם אחר כלא מוכר, עם דף לכל אדם לא מוכר והצעה "אולי זה…" כשהיא לא בטוחה. עובד בטלפון ובמחשב. מסך בעברית עם תצוגת מצלמה חיה ומסגרות ירוקות ואדומות סביב פנים. דומה למערכת אבטחה ביתית או לשומר כניסה.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;700&display=swap">
 <link rel="stylesheet" href="style.css">
@@ -72,61 +72,47 @@
       <button id="flipBtn" class="ghost">מצלמה: אחורית</button>
     </div>
     <p id="camMsg" class="msg"></p>
-    <p class="muted wide-only">ירוק = אדם רשום, עם השם. אדום = לא מוכר. המערכת רק מתריעה – היא לא פותחת דלתות ולא מחליטה על אף אחד.</p>
+    <p class="muted">ירוק = אדם רשום. אדום = לא מוכר. המערכת רק מתריעה. היא לא פותחת דלתות ולא מחליטה על אף אחד.</p>
    </div>
    <div class="home-side">
-    <ul class="status" id="statusList"></ul>
-    <div class="row">
-      <button data-go="enroll">+ הרשמה חדשה</button>
-    </div>
-    <h2>מי נראה לאחרונה</h2>
-    <div id="recentEvents"></div>
-    <p class="muted narrow-only">ירוק = אדם רשום, עם השם. אדום = לא מוכר. המערכת רק מתריעה – היא לא פותחת דלתות ולא מחליטה על אף אחד.</p>
+    <p id="homeLine" class="homeline"></p>
+    <h2>נראו לאחרונה</h2>
+    <div id="recentList"></div>
    </div>
   </section>
 
   <!-- הרשמה -->
   <section id="v-enroll" class="view" hidden>
-    <ol class="steps" id="enrollSteps"><li>פרטים</li><li>הסכמה וחתימה</li><li>פנים</li><li>אישור</li></ol>
+    <ol class="steps" id="enrollSteps"><li>מי ומסכים</li><li>פנים</li></ol>
     <div id="e1">
-      <h1>הרשמה חדשה</h1>
-      <p>רושמים רק אדם שנמצא כאן עכשיו ומסכים. לילדים צריך הסכמה של הורה.</p>
-      <div class="review" id="e1From" hidden><img id="e1FromImg" alt=""><p>רושמים את האדם מהתמונה. אחרי החתימה, הפנים שלו מהתמונה ייקלטו לבד.</p></div>
-      <form id="e1Form">
-        <label>שם מלא<input id="eName" autocomplete="off"></label>
-        <label class="check"><input type="checkbox" id="eIdentity"> וידאתי את זהות האדם (בלי לצלם או לשמור תעודה מזהה)</label>
-        <button>המשך לחתימה</button>
-      </form>
-    </div>
-    <div id="e2" hidden>
-      <h1>הסכמה וחתימה</h1>
-      <p><b id="e2Name"></b>, נא לקרוא את ההסבר ולחתום. שום צילום לא נעשה לפני החתימה.</p>
+      <h1>רישום אדם</h1>
+      <p>רק אדם שנמצא איתך ומסכים. לילדים צריך הסכמה של הורה.</p>
+      <div class="review" id="e1From" hidden><img id="e1FromImg" alt=""><p>רושמים את האדם הזה. אחרי החתימה הוא נשמר, והפנים שלו נלקחות מהתמונה.</p></div>
+      <label>שם מלא<input id="eName" autocomplete="off"></label>
       <pre class="consent" id="consentText"></pre>
-      <label class="check"><input type="checkbox" id="eRead"> קראתי את ההסבר ואני מסכים/ה</label>
-      <p>חתימה (עם האצבע):</p>
+      <label class="check"><input type="checkbox" id="eRead"> וידאתי מי האדם, והוא קרא ומסכים</label>
+      <p>חתימה עם האצבע:</p>
       <canvas id="pad" width="600" height="220"></canvas>
       <div class="row">
+        <button type="button" id="e1Next" class="big">המשך</button>
         <button type="button" class="ghost" id="padClear">ניקוי החתימה</button>
-        <button type="button" id="e2Next">חתמתי – המשך</button>
       </div>
     </div>
     <div id="e3" hidden>
-      <h1>פנים</h1>
-      <div class="choice">
-        <h2>בלי לצלם (מומלץ)</h2>
-        <p>מסיימים עכשיו. כש<b class="eNameOut"></b> יעבור/תעבור מול המצלמה בזמן שמירה, הפנים יופיעו כ"לא מוכר".
-           בדף שלו/ה מסמנים את התמונות שלו/ה – ומאותו רגע המערכת מזהה אותו/ה, ומשתפרת לבד עם הזמן.</p>
-        <button id="e3Later">סיום – ללמוד מהמצלמה</button>
+      <h1>הפנים של <span class="eNameOut"></span></h1>
+      <div class="bigpicks">
+        <button type="button" id="e3Manual">צילום עכשיו</button>
+        <button type="button" id="e3Photos">תמונות מהגלריה</button>
+        <button type="button" class="ghost" id="e3Later">אחר כך – ללמוד מהמצלמה</button>
       </div>
-      <h2>או להוסיף תמונות עכשיו (זיהוי מיידי)</h2>
-      <p class="muted">תמונות של <b class="eNameOut"></b>. אם יש בתמונה עוד אנשים, המערכת תשאל מי מהם, ושאר האנשים יקבלו דף משלהם ב"לא מוכרים" בדף "אנשים". מספיקות 3–10 תמונות מזוויות שונות,
-         או סרטון קצר (5–15 שניות) שבו מסובבים לאט את הראש.</p>
-      <div class="picks">
-        <button type="button" class="ghost" id="e3Photos">תמונות מהגלריה</button>
-        <button type="button" class="ghost" id="e3Video">סרטון מהגלריה</button>
-        <button type="button" class="ghost" id="e3Record">להסריט עכשיו</button>
-        <button type="button" class="ghost" id="e3Manual">לצלם עכשיו</button>
-      </div>
+      <p class="muted">"אחר כך": כש<b class="eNameOut"></b> יעבור מול המצלמה, הוא יופיע ב"לא מוכרים". לוחצים עליו ובוחרים את השם שלו.</p>
+      <details class="box"><summary>עוד אפשרויות: סרטון</summary>
+        <p class="muted">סרטון קצר (5–15 שניות) שבו מסובבים לאט את הראש.</p>
+        <div class="picks">
+          <button type="button" class="ghost" id="e3Video">סרטון מהגלריה</button>
+          <button type="button" class="ghost" id="e3Record">להסריט עכשיו</button>
+        </div>
+      </details>
       <input type="file" id="e3PhotosIn" accept="image/*" multiple hidden>
       <input type="file" id="e3VideoIn" accept="video/*" hidden>
       <input type="file" id="e3RecordIn" accept="video/*" capture="user" hidden>
@@ -136,155 +122,125 @@
         <p>כל צילום מזווית קצת אחרת.</p>
         <div class="stage small"><video id="video2" playsinline muted></video></div>
         <div class="row">
-          <button id="e3Snap">צילום</button>
+          <button id="e3Snap" class="big">צילום</button>
           <button class="ghost" id="e3Flip">החלפת מצלמה</button>
         </div>
       </div>
       <p id="e3Msg" class="msg"></p>
       <p>נקלטו: <b id="e3Count">0</b> תמונות (<span id="e3Need">צריך לפחות 3, עד 10</span>)</p>
-      <button id="e3Next" hidden>המשך לאישור</button>
-    </div>
-    <div id="e4" hidden>
-      <h1>אישור</h1>
-      <div class="review"><img id="e4Thumb" alt=""><div><h2 class="eNameOut"></h2><p id="e4Info"></p></div></div>
-      <div id="e4Dup" class="flash error" hidden></div>
-      <label class="check"><input type="checkbox" id="e4Confirm"> השם והתמונה שייכים לאותו אדם, ואני מאשר/ת את הרישום</label>
-      <label class="check" id="e4NotDupLabel" hidden><input type="checkbox" id="e4NotDup"> בדקתי, וזה אדם אחר</label>
-      <button id="e4Save">אישור ושמירה</button>
-      <p class="muted">אחרי האישור נשמרות רק חתימות הפנים (מספרים). התמונות נמחקות.</p>
+      <button id="e3Next" class="big" hidden>שמירה</button>
     </div>
     <p><button class="link" id="enrollCancel">ביטול ההרשמה</button></p>
   </section>
 
   <!-- אנשים -->
   <section id="v-people" class="view" hidden>
-    <h1>אנשים רשומים</h1>
-    <button data-go="enroll">+ הרשמה חדשה</button>
-    <div id="peopleList"></div>
-    <h2>לא מוכרים מתמונות</h2>
-    <p class="muted">מוסיפים תמונה, גם קבוצתית. כל אדם בתמונה שהמערכת לא מכירה מקבל דף משלו, ומשם אפשר לרשום אותו – רק אם הוא מסכים וחותם.</p>
-    <div class="picks">
+    <div class="bigpicks two">
+      <button type="button" data-go="enroll">+ רישום אדם</button>
       <button type="button" id="strPhotos">+ הוספת תמונה</button>
     </div>
+    <p class="muted">"הוספת תמונה": כל אדם בתמונה שהמערכת לא מכירה יופיע כאן למטה, ומשם אפשר לרשום אותו.</p>
     <input type="file" id="strPhotosIn" accept="image/*" multiple hidden>
     <p id="strBusy" class="busy" hidden></p>
     <p id="strMsg" class="msg"></p>
+    <h2 id="strTitle">לא מוכרים</h2>
     <div id="strList"></div>
+    <h2>רשומים</h2>
+    <div id="peopleList"></div>
   </section>
 
   <section id="v-stranger" class="view" hidden>
-    <h1 id="stTitle">אדם לא מוכר</h1>
+    <h1>אדם לא מוכר</h1>
     <div class="review"><img id="stFace" alt=""><p id="stInfo" class="muted"></p></div>
-    <h2>רישום האדם הזה</h2>
-    <p>רושמים רק אם האדם מסכים. הוא צריך להיות איתך כדי לחתום בטלפון. לילדים צריך הסכמה של הורה.</p>
-    <button id="stEnroll">רישום: שם וחתימה</button>
-    <h2>זה אדם שכבר רשום?</h2>
-    <p class="muted">אם המערכת לא זיהתה אדם רשום, אפשר לשייך אותו כאן. כך היא תלמד לזהות אותו טוב יותר.</p>
-    <div class="row"><select id="stPerson"></select><button class="ghost" id="stAssign">שיוך</button></div>
-    <h2>התמונות שלו</h2>
-    <div class="faces" id="stShots"></div>
-    <p><button class="danger" id="stDelete">מחיקה מהרשימה</button></p>
-    <p><button class="link" data-go="people">חזרה לרשימה</button></p>
+    <div id="stMaybe" class="maybebox" hidden>
+      <b id="stMaybeText"></b>
+      <div class="row"><button type="button" id="stYes">כן</button><button type="button" class="ghost" id="stNo">לא</button></div>
+    </div>
+    <button type="button" id="stEnroll" class="big wide">רישום האדם הזה</button>
+    <p class="muted">רק אם הוא מסכים. הוא צריך להיות איתך כדי לחתום בטלפון.</p>
+    <details class="box"><summary>זה מישהו שכבר רשום</summary>
+      <p class="muted">בוחרים מי זה. התמונות עוברות אליו, והמערכת תזהה אותו טוב יותר.</p>
+      <div class="row"><select id="stPerson"></select><button type="button" id="stAssign">שיוך</button></div>
+    </details>
+    <details class="box"><summary id="stShotsTitle">התמונות שלו</summary>
+      <div class="faces" id="stShots"></div>
+    </details>
+    <p><button type="button" class="danger" id="stDelete">מחיקה</button></p>
+    <p><button class="link" data-go="people">חזרה</button></p>
   </section>
 
   <section id="v-person" class="view" hidden>
     <h1 id="pName"></h1>
-    <p id="pInfo"></p>
-    <div id="pWaiting" class="flash error" hidden></div>
-    <h2 id="pLearnTitle"></h2>
-    <p id="pLearnHelp"></p>
-    <div class="faces" id="pFaces"></div>
-    <div id="pLearnForm" hidden>
-      <label class="check"><input type="checkbox" id="pConfirm"> <span id="pConfirmText"></span></label>
-      <button id="pLearnBtn">לימוד</button>
-    </div>
-    <h2>הוספת תמונות מהגלריה או מסרטון</h2>
-    <p class="muted">עוד דרך ללמד את המערכת, או לשפר אותה. אם יש בתמונה עוד אנשים, המערכת תשאל מי מהם, ושאר האנשים יקבלו דף משלהם ב"לא מוכרים" בדף "אנשים".</p>
-    <label class="check"><input type="checkbox" id="pUpConfirm"> <span id="pUpConfirmText"></span></label>
-    <div class="picks">
-      <button type="button" class="ghost" id="pPhotos">תמונות מהגלריה</button>
-      <button type="button" class="ghost" id="pVideo">סרטון מהגלריה</button>
-      <button type="button" class="ghost" id="pRecord">להסריט עכשיו</button>
-    </div>
+    <p id="pStatus" class="flash"></p>
+    <h2>שיפור הזיהוי</h2>
+    <p class="muted">מוסיפים תמונות שלו. אם יש בתמונה עוד אנשים, המערכת תשאל מי מהם.</p>
+    <div class="bigpicks"><button type="button" id="pPhotos">תמונות מהגלריה</button></div>
+    <details class="box"><summary>עוד אפשרויות: סרטון</summary>
+      <div class="picks">
+        <button type="button" class="ghost" id="pVideo">סרטון מהגלריה</button>
+        <button type="button" class="ghost" id="pRecord">להסריט עכשיו</button>
+      </div>
+    </details>
     <input type="file" id="pPhotosIn" accept="image/*" multiple hidden>
     <input type="file" id="pVideoIn" accept="video/*" hidden>
     <input type="file" id="pRecordIn" accept="video/*" capture="user" hidden>
     <p id="pBusy" class="busy" hidden></p>
     <div id="pPick" class="pickbox" hidden></div>
     <p id="pUpMsg" class="msg"></p>
-    <h2>נוסח ההסכמה שנחתם</h2>
-    <pre class="consent" id="pConsent"></pre>
-    <h2>חתימה</h2>
-    <img id="pSignature" class="signature" alt="חתימה">
+    <details class="box"><summary>מסמך ההסכמה והחתימה</summary>
+      <p id="pInfo" class="muted"></p>
+      <pre class="consent" id="pConsent"></pre>
+      <img id="pSignature" class="signature" alt="חתימה">
+    </details>
     <p><button class="danger" id="pDelete">מחיקת האדם וכל המידע שלו</button></p>
-    <p><button class="link" data-go="people">חזרה לרשימה</button></p>
-  </section>
-
-  <!-- שאלות -->
-  <section id="v-questions" class="view" hidden>
-    <h1>שאלות: "זה אותו אדם?"</h1>
-    <p>כשהמערכת לא בטוחה, היא מסמנת את האדם "לא מוכר" – ושואלת אותך כאן.
-       <b>כן</b> שומר את התמונה כדוגמה נוספת של אותו אדם. <b>לא</b> או <b>לא יודע/ת</b> לא שומרים כלום.</p>
-    <div id="questionList"></div>
-  </section>
-
-  <!-- יומן -->
-  <section id="v-events" class="view" hidden>
-    <h1>יומן אירועים</h1>
-    <p class="muted" id="retentionNote"></p>
-    <p class="muted">כרטיס אחד לכל אדם. לוחצים על כרטיס כדי לראות את כל הפעמים שהוא נראה.</p>
-    <div id="eventList"></div>
-    <p><button class="danger" id="deleteAllShots">מחיקת כל התמונות</button></p>
-    <h2>יומן פעולות</h2>
-    <p class="muted">מי רשם, מי מחק, מי ענה על שאלות ומתי.</p>
-    <div id="auditList"></div>
+    <p><button class="link" data-go="people">חזרה</button></p>
   </section>
 
   <!-- הגדרות -->
   <section id="v-settings" class="view" hidden>
     <h1>הגדרות</h1>
     <form id="settingsForm">
-      <h2>מצלמה</h2>
       <label>איזו מצלמה
         <select id="sCamera"><option value="">אוטומטי (בטלפון: המצלמה האחורית)</option></select></label>
-      <p class="muted" id="sCameraHelp">מצלמת אבטחה במחשב: בוחרים כאן "OBS Virtual Camera" (ההסבר המלא במדריך החיבור למערכת מצלמות).</p>
-      <h2>זיהוי</h2>
-      <label>סף התאמה (0.2–0.9, ברירת מחדל 0.363)<input id="sThreshold" inputmode="decimal" dir="ltr"></label>
-      <p class="muted">גבוה יותר = פחות טעויות "זיהוי בטעות", אבל לפעמים אדם רשום יסומן "לא מוכר".</p>
-      <label>כל כמה שניות לבדוק (0.5–5)<input id="sInterval" inputmode="decimal" dir="ltr"></label>
-      <label class="check"><input type="checkbox" id="sAutoLearn"> למידה אוטומטית: לשפר את הזיהוי של אנשים רשומים כשהמערכת מזהה אותם בביטחון גבוה</label>
-      <label class="check"><input type="checkbox" id="sAsk"> כשהמערכת לא בטוחה – לשאול אותי "זה אותו אדם?"</label>
-      <h2>התראות על הטלפון</h2>
+      <p class="muted" id="sCameraHelp"></p>
       <label class="check"><input type="checkbox" id="sSound"> צפצוף ורטט כשמופיע אדם לא מוכר</label>
-      <label class="check"><input type="checkbox" id="sAlertKnown"> להתריע גם כשמזוהה אדם רשום</label>
-      <label>שניות בין התראות על אותו אדם<input id="sCooldown" inputmode="numeric" dir="ltr"></label>
-      <h2>שמירה</h2>
-      <label>כמה ימים לשמור אירועים ותמונות<input id="sRetention" inputmode="numeric" dir="ltr"></label>
-      <h2>נוסח ההסכמה</h2>
+      <h2>פרטים לנוסח ההסכמה</h2>
       <label>שם העסק או המשפחה<input id="sOrg"></label>
       <label>המטרה<input id="sPurpose"></label>
       <label>איש קשר למחיקה (שם וטלפון)<input id="sContact"></label>
-      <button>שמירה</button>
+      <details class="box"><summary>מתקדם</summary>
+        <label>סף התאמה (0.2–0.9, ברירת מחדל 0.363)<input id="sThreshold" inputmode="decimal" dir="ltr"></label>
+        <p class="muted">גבוה יותר = פחות טעויות, אבל לפעמים אדם רשום יסומן "לא מוכר".</p>
+        <label>כל כמה שניות לבדוק (0.5–5)<input id="sInterval" inputmode="decimal" dir="ltr"></label>
+        <label class="check"><input type="checkbox" id="sAutoLearn"> למידה אוטומטית: המערכת משתפרת לבד כשהיא בטוחה מי זה</label>
+        <label class="check"><input type="checkbox" id="sAsk"> כשהמערכת לא בטוחה – להציע "אולי זה…" על הלא מוכר</label>
+        <label class="check"><input type="checkbox" id="sAlertKnown"> להתריע גם כשמזוהה אדם רשום</label>
+        <label>שניות בין התראות על אותו אדם<input id="sCooldown" inputmode="numeric" dir="ltr"></label>
+        <label>אחרי כמה ימים למחוק לא מוכרים<input id="sRetention" inputmode="numeric" dir="ltr"></label>
+      </details>
+      <button class="big">שמירה</button>
     </form>
     <h2>גיבוי</h2>
-    <p>הגיבוי שומר את האנשים הרשומים, החתימות, חתימות הפנים וההגדרות – מוצפן באותה סיסמה.
-       מומלץ לגבות אחרי כל הרשמה, כי ניקוי נתוני הדפדפן מוחק את המידע.</p>
+    <p>שומר את האנשים הרשומים, החתימות וההגדרות, מוצפן באותה סיסמה. כדאי לגבות אחרי כל רישום.</p>
     <div class="row">
       <button id="backupBtn">יצירת קובץ גיבוי</button>
       <button class="ghost" data-go="restore">שחזור מגיבוי</button>
     </div>
     <p id="backupMsg" class="msg"></p>
-    <h2>מחיקת הכול</h2>
-    <p class="muted">מוחק מהטלפון את כל האנשים, האירועים וההגדרות, ואת הסיסמה.</p>
+    <details class="box"><summary>פעולות שנעשו (לבדיקה)</summary>
+      <p class="muted">מי נרשם, מה נמחק ומתי.</p>
+      <div id="auditList"></div>
+    </details>
+    <h2>מחיקה</h2>
+    <p><button class="ghost" id="deleteStrangers">מחיקת כל הלא מוכרים ו"נראו לאחרונה"</button></p>
+    <p class="muted">"מחיקת כל המידע" מוחקת מהטלפון את כל האנשים, ההגדרות והסיסמה.</p>
     <button class="danger" id="eraseBtn">מחיקת כל המידע</button>
   </section>
 </main>
 
 <nav class="tabs" id="tabs" hidden>
-  <button data-go="home">ראשי</button>
-  <button data-go="people">אנשים</button>
-  <button data-go="questions">שאלות <span class="count" id="qCount" hidden></span></button>
-  <button data-go="events">יומן</button>
+  <button data-go="home">שמירה</button>
+  <button data-go="people">אנשים <span class="count" id="strCount" hidden></span></button>
   <button data-go="settings">הגדרות</button>
 </nav>
 

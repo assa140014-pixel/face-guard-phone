@@ -286,12 +286,24 @@ export class Store {
     const cards = new Map();
     for (const e of await this.listEvents(5000)) {
       if (e.person_id !== null || !e.card || !e.hasImage || !e.box) continue;
-      if (!cards.has(e.card)) cards.set(e.card, { card: e.card, ids: [], ts: e.ts, first: e.ts, cover: e.id });
+      if (!cards.has(e.card)) cards.set(e.card, { card: e.card, ids: [], ts: e.ts, first: e.ts, cover: e.id, maybe: null, notMaybe: [] });
       const c = cards.get(e.card);
       c.ids.push(e.id);
       c.first = e.ts;
+      if (e.notMaybe != null && !c.notMaybe.includes(e.notMaybe)) c.notMaybe.push(e.notMaybe);
+      if (e.maybe != null && c.maybe === null) c.maybe = e.maybe;   // ההצעה האחרונה
     }
-    return [...cards.values()];   // החדש ביותר קודם
+    const out = [...cards.values()];   // החדש ביותר קודם
+    for (const c of out) if (c.notMaybe.includes(c.maybe)) c.maybe = null;
+    return out;
+  }
+
+  // "לא, זה לא הוא": מורידים את ההצעה וזוכרים לא להציע אותו שוב לאותו אדם
+  async clearMaybe(ids, pid) {
+    for (const id of ids) {
+      const e = await this.get('events', id);
+      if (e) await this.put('events', { ...e, maybe: null, notMaybe: pid });
+    }
   }
 
   async assignEvents(ids, pid) {
