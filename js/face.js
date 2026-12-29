@@ -4,7 +4,7 @@
 
 const DET_SIZE = 640;          // המודל מקבל תמונה ריבועית של 640x640
 const SCORE_MIN = 0.8;         // ביטחון מינימלי שזה באמת פנים (מצלמה חיה)
-const FINE = { score: 0.5, sure: 0.75, tile: 800, overlap: 0.25 };   // תמונות: גם פנים קטנות ומטושטשות
+const FINE = { score: 0.5, sure: 0.75, confirm: 0.7, minSide: 20, maxLooks: 30, tile: 800, overlap: 0.25 };   // תמונות: גם פנים קטנות ומטושטשות
 const NMS_IOU = 0.3;
 const STRIDES = [8, 16, 32];
 // נקודות היעד של עיניים, אף ושני צדי הפה בתמונת פנים מיושרת של 112x112 (כמו ב-OpenCV)
@@ -188,6 +188,23 @@ export class FaceEngine {
     });
   }
 
+  // מבט שני: מגדילים את האזור ב-3 מרחקים. פנים אמיתיות נמצאות שוב לפחות בשניים מהם; חפצים כמעט אף פעם
+  async confirm(source, [x, y, w, h]) {
+    const c = document.createElement('canvas'), N = 320;
+    c.width = c.height = N;
+    const ctx = c.getContext('2d');
+    let yes = 0;
+    for (const k of [2, 3, 5]) {
+      const z = Math.max(w, h) * k, s = N / z;
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, N, N);
+      ctx.drawImage(source, x + w / 2 - z / 2, y + h / 2 - z / 2, z, z, 0, 0, N, N);
+      const want = [(N - w * s) / 2, (N - h * s) / 2, w * s, h * s];
+      if ((await this.detect(c, FINE.confirm)).some(f => iou(f.box, want) > 0.4)) yes++;
+    }
+    return yes >= 2;
+  }
+
   // חיפוש יסודי לתמונות: כל התמונה, ואחר כך חלקים חופפים בגודל מלא – כדי למצוא גם פנים קטנות ורחוקות.
   // סף ביטחון נמוך יותר, כדי למצוא גם פנים מטושטשות או קצת מהצד
   async detectFine(source, minScore = FINE.score) {
@@ -219,7 +236,14 @@ export class FaceEngine {
       const most = f.score < FINE.sure ? 0.15 : 0.6;   // מסגרת לא בטוחה שנוגעת בפנים ברורות היא כמעט תמיד טעות
       if (keep.every(k => iou(k.box, f.box) < NMS_IOU && inside(f.box, k.box) < most)) keep.push(f);
     }
-    return keep;
+    // מי שלא בטוח נבדק שוב מקרוב, כדי שחפצים לא ייחשבו לפנים
+    const out = [];
+    let looks = 0;   // בתמונת קהל יש מאות נקודות זעירות: לא בודקים אותן שוב, ומגבילים את מספר הבדיקות
+    for (const f of keep) {
+      if (f.score >= SCORE_MIN) out.push(f);
+      else if (Math.min(f.box[2], f.box[3]) >= FINE.minSide && looks++ < FINE.maxLooks && await this.confirm(source, f.box)) out.push(f);
+    }
+    return out;
   }
 
   // חתימת פנים: 128 מספרים, מנורמלים. מושווים בעזרת dot (דמיון בין 1- ל-1)
