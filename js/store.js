@@ -144,13 +144,15 @@ export class Store {
   }
 
   // ---------- אנשים ----------
-  async addPerson({ name, signature, consent, identityChecked }, embeddings = [], learnLater = false) {
+  // photo: תמונה קטנה אחת של הפנים (Blob), שמוצגת ליד השם. מוצפנת כמו כל השאר
+  async addPerson({ name, signature, consent, identityChecked }, embeddings = [], learnLater = false, photo = null) {
     if (!signature) throw new Error('אי אפשר לרשום אדם בלי חתימה');
     if (!identityChecked) throw new Error('אי אפשר לרשום אדם בלי שוידאת את זהותו');
     if (!embeddings.length && !learnLater) throw new Error('אין חתימות פנים');
     const id = await this.put('persons', {
       approved_at: nowIso(),
       data: await this.sealJson({ name, signature, consent }),
+      photo: photo ? await this.seal(await photo.arrayBuffer()) : null,
     });
     await this._addVectors(id, embeddings, SOURCE.ENROLL);
     this.galleryVersion++;
@@ -182,6 +184,18 @@ export class Store {
     return true;
   }
 
+  async setPhoto(pid, blob, onlyIfMissing = true) {
+    const p = await this.get('persons', pid);
+    if (!p || !blob || (onlyIfMissing && p.photo)) return false;
+    await this.put('persons', { ...p, photo: await this.seal(await blob.arrayBuffer()) });
+    return true;
+  }
+
+  async personPhoto(pid) {
+    const p = await this.get('persons', pid);
+    return p?.photo ? new Blob([await this.open(p.photo)], { type: 'image/jpeg' }) : null;
+  }
+
   async person(pid) {
     const p = await this.get('persons', pid);
     if (!p) return null;
@@ -189,7 +203,7 @@ export class Store {
     const embs = await this.byIndex('embeddings', 'person', pid);
     const sources = {};
     for (const e of embs) sources[e.source] = (sources[e.source] || 0) + 1;
-    return { id: pid, approved_at: p.approved_at, ...d, samples: embs.length, sources };
+    return { id: pid, approved_at: p.approved_at, ...d, samples: embs.length, sources, hasPhoto: !!p.photo };
   }
 
   async listPersons() {
@@ -200,7 +214,7 @@ export class Store {
     const out = [];
     for (const p of persons) {
       const d = await this.openJson(p.data);
-      out.push({ id: p.id, name: d.name, approved_at: p.approved_at, samples: count.get(p.id) || 0 });
+      out.push({ id: p.id, name: d.name, approved_at: p.approved_at, samples: count.get(p.id) || 0, hasPhoto: !!p.photo });
     }
     return out;
   }

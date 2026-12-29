@@ -71,6 +71,41 @@ const blobUrls = new Set();
 function blobUrl(blob) { const u = URL.createObjectURL(blob); blobUrls.add(u); return u; }
 function freeBlobUrls() { for (const u of blobUrls) URL.revokeObjectURL(u); blobUrls.clear(); }
 
+// ---------- תמונה קטנה ליד השם של כל רשום ----------
+const photoUrls = new Map();   // pid -> כתובת זמנית, או null אם אין תמונה
+async function photoUrl(pid) {
+  if (!photoUrls.has(pid)) {
+    const blob = await S.store.personPhoto(pid);
+    photoUrls.set(pid, blob ? URL.createObjectURL(blob) : null);
+  }
+  return photoUrls.get(pid);
+}
+function forgetPhotos(pid) {
+  for (const [k, u] of photoUrls) if (pid === undefined || k === pid) { if (u) URL.revokeObjectURL(u); photoUrls.delete(k); }
+}
+function dataUrlBlob(url) {
+  if (!url?.startsWith('data:')) return null;
+  const [head, b64] = url.split(',');
+  const bin = atob(b64), bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type: head.slice(5).split(';')[0] });
+}
+// שומר תמונה לאדם רשום שעוד אין לו (make נקרא רק אם צריך)
+async function ensurePhoto(pid, make) {
+  const rec = await S.store.get('persons', pid);
+  if (!rec || rec.photo) return;
+  const blob = await make();
+  if (blob && await S.store.setPhoto(pid, blob)) forgetPhotos(pid);
+}
+const avatar = (pid, name) => `<span class="avatar" data-photo="${pid}">${esc((name || '?').trim().charAt(0))}</span>`;
+async function loadAvatars(root) {
+  for (const el of root.querySelectorAll('.avatar[data-photo]')) {
+    const url = await photoUrl(+el.dataset.photo);
+    el.removeAttribute('data-photo');
+    if (url && el.isConnected) el.innerHTML = `<img src="${url}" alt="">`;
+  }
+}
+
 // ---------- ניווט ----------
 const LOCKED_VIEWS = new Set(['loading', 'lock']);
 async function go(view) {
@@ -162,6 +197,7 @@ $('restoreBack').onclick = () => go(S.store.key ? 'settings' : 'lock');
 
 $('lockBtn').onclick = () => {
   stopGuard();
+  forgetPhotos();
   S.resumeGuard = false;
   S.strangerMem = [];
   S.store.lock();
@@ -337,12 +373,13 @@ async function processFrame(source, t = now()) {
     if (known && cfg.autoLearn && match.score >= AUTO.minScore && Math.min(face.box[2], face.box[3]) >= AUTO.minFace
         && due(S.last.learn, match.pid, t, AUTO.gap)
         && match.score - S.gallery.runnerUp(vec, match.pid) >= AUTO.margin) {
-      toLearn.push([match.pid, vec]);
+      toLearn.push([match.pid, vec, face.box]);
     }
   }
-  for (const [pid, vec] of toLearn) {
+  for (const [pid, vec, box] of toLearn) {
     S.last.learn[pid] = t;
     await S.store.addEmbeddings(pid, [vec], SOURCE.AUTO);
+    await ensurePhoto(pid, () => toJpeg(cropFace(source, box, 0.35, 160), 0.85));   // מזוהה בביטחון גבוה = תמונה טובה
   }
   for (const r of results) {
     if (r.pid !== null) {
@@ -516,7 +553,8 @@ async function renderHomeLive(force = false) {
       if (!key || seen.has(key)) continue;
       seen.add(key);
       if (e.person_id !== null) {
-        rows.push(`<button type="button" class="r" data-person="${e.person_id}"><b>${esc(S.gallery.names.get(e.person_id) || await personName(e.person_id))}</b><span>${esc(shortTs(e.ts))}</span></button>`);
+        const name = S.gallery.names.get(e.person_id) || await personName(e.person_id);
+        rows.push(`<button type="button" class="r" data-person="${e.person_id}">${avatar(e.person_id, name)}<b>${esc(name)}</b><span>${esc(shortTs(e.ts))}</span></button>`);
       } else {
         rows.push(`<button type="button" class="r unknown" data-card="${esc(e.card)}"><b>לא מוכר</b><span>${esc(shortTs(e.ts))}</span></button>`);
       }
@@ -524,6 +562,7 @@ async function renderHomeLive(force = false) {
     }
     $('recentList').innerHTML = rows.length ? `<div class="recent">${rows.join('')}</div>`
       : '<p class="muted">עוד אף אחד. מתחילים שמירה, ומי שעובר מול המצלמה יופיע כאן.</p>';
+    await loadAvatars($('recentList'));
   } finally {
     liveBusy = false;
     if (liveAgain) { liveAgain = false; renderHomeLive(true); }
@@ -739,7 +778,7 @@ async function finishEnroll(p) {
     return;
   }
   if (S.enroll !== p) return;
-  const id = await S.store.addPerson({ name: p.name, signature: p.signature, consent: p.consent, identityChecked: true }, p.vecs);
+  const id = await S.store.addPerson({ name: p.name, signature: p.signature, consent: p.consent, identityChecked: true }, p.vecs, false, dataUrlBlob(p.thumb));
   if (dup.pid !== null) await S.store.audit('אישור רישום למרות דמיון', `מספר רישום ${id} דומה למספר ${dup.pid}`);
   if (p.cardIds?.length) {   // התמונות שלו מ"לא מוכרים" עוברות אליו
     await S.store.assignEvents(p.cardIds, id);
@@ -1295,6 +1334,7 @@ bindUpload('p', {
     const { keep, report } = res;
     if (!keep.length) return msg($('pUpMsg'), 'לא נקלטו תמונות. ' + report, false);
     await S.store.addEmbeddings(pid, keep.map(k => k.vec), SOURCE.UPLOAD, ADMIN);
+    await ensurePhoto(pid, () => dataUrlBlob(keep[0].thumb));
     await renderPerson();
     msg($('pUpMsg'), `${taken(keep.length)}. מעכשיו המערכת תזהה את ${name}.${report ? ' ' + report + '.' : ''}`, true);
   },
@@ -1304,11 +1344,12 @@ bindUpload('p', {
 async function renderPeople() {
   const persons = await S.store.listPersons();
   $('peopleList').innerHTML = persons.length ? `<div class="list">${persons.map(p => `
-    <div class="item"><div class="grow"><div class="who">${esc(p.name)}</div>
+    <div class="item">${avatar(p.id, p.name)}<div class="grow"><div class="who">${esc(p.name)}</div>
       <div class="muted">${p.samples ? 'מזוהה' : '<span class="bad">ממתין – עוד לא מזוהה</span>'}</div></div>
       <button class="ghost" data-person="${p.id}">פתיחה</button></div>`).join('')}</div>`
     : '<p class="muted">אין עדיין. לוחצים "+ רישום אדם".</p>';
   $('strMsg').textContent = '';
+  await loadAvatars($('peopleList'));
   await renderStrangers();
 }
 
@@ -1317,6 +1358,9 @@ async function renderPerson() {
   if (!p) return go('people');
   nameCache.set(p.id, p.name);
   $('pName').textContent = p.name;
+  const url = await photoUrl(p.id);
+  $('pPhoto').hidden = !url;
+  if (url) $('pPhoto').src = url;
   const parts = [];
   if (p.sources.enroll) parts.push(`${p.sources.enroll} מהרישום`);
   if (p.sources.camera) parts.push(`${p.sources.camera} מהמצלמה`);
@@ -1377,6 +1421,7 @@ async function learnFromEvents(pid, ids, fromQuestion = false) {
   const other = S.gallery.best(mean, th);
   if (other.pid !== null && other.pid !== pid) throw new LearnError(`התמונות דומות לאדם אחר שכבר רשום (מספר רישום ${other.pid})`);
   await S.store.addEmbeddings(pid, vecs, SOURCE.CAMERA, ADMIN);
+  await ensurePhoto(pid, async () => { const c = await eventFace(ids[0], 0.35, 160); return c && toJpeg(c, 0.85); });
   await S.store.assignEvents(ids, pid);
   return vecs.length;
 }
@@ -1386,6 +1431,7 @@ $('pDelete').onclick = async () => {
   if (!(await ask(`למחוק את ${name} וכל המידע שלו? אי אפשר לבטל את זה.`, 'מחיקה'))) return;
   await S.store.deletePerson(S.personId);
   nameCache.delete(S.personId);
+  forgetPhotos(S.personId);
   toast(`מספר רישום ${S.personId} נמחק עם כל המידע שלו`);
   go('people');
 };
