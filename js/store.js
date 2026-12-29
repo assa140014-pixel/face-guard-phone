@@ -225,6 +225,20 @@ export class Store {
     return out;
   }
 
+  // מוחק את כל מה שנלמד על הפנים (והתמונה הקטנה). השם, ההסכמה והחתימה נשארים
+  async resetFaces(pid) {
+    const p = await this.get('persons', pid);
+    if (!p) return false;
+    const embs = await this.byIndex('embeddings', 'person', pid);
+    const t = this.tx(['persons', 'embeddings'], 'readwrite');
+    t.objectStore('persons').put({ ...p, photo: null });
+    for (const e of embs) t.objectStore('embeddings').delete(e.id);
+    await new Promise((ok, fail) => { t.oncomplete = ok; t.onerror = () => fail(t.error); });
+    this.galleryVersion++;
+    await this.audit('זיהוי הותחל מחדש', `מספר רישום ${pid}, נמחקו ${embs.length} דגימות`);
+    return true;
+  }
+
   async deletePerson(pid) {
     const embs = await this.byIndex('embeddings', 'person', pid);
     const evs = await this.byIndex('events', 'person', pid);

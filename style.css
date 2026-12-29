@@ -189,3 +189,8 @@ details.box[open] { padding-bottom: 12px; }
 .recent .r b { flex: 1; }
 .phead { display: flex; align-items: center; gap: 14px; }
 #pPhoto { width: 84px; height: 84px; border-radius: 50%; object-fit: cover; flex: none; }
+
+/* חלון עם כמה בחירות: כפתור מתחת לכפתור */
+.dialog.choices .row { flex-direction: column; align-items: stretch; }
+.dialog.choices #dialogOk { background: var(--green); }
+#lockBtn { min-height: 36px; padding: 4px 14px; }

@@ -54,13 +54,18 @@ function toast(text, error = false) {
   toast.h = setTimeout(() => { t.hidden = true; }, 4000);
 }
 
-function ask(text, ok = 'כן') {
+// מחזיר true, false (ביטול), או 'alt' אם נבחר הכפתור הנוסף
+function ask(text, ok = 'כן', alt = '') {
   return new Promise(resolve => {
     $('dialogText').textContent = text;
     $('dialogOk').textContent = ok;
+    $('dialogAlt').textContent = alt;
+    $('dialogAlt').hidden = !alt;
+    $('dialog').classList.toggle('choices', !!alt);
     $('dialog').hidden = false;
     const done = v => { $('dialog').hidden = true; resolve(v); };
     $('dialogOk').onclick = () => done(true);
+    $('dialogAlt').onclick = () => done('alt');
     $('dialogCancel').onclick = () => done(false);
   });
 }
@@ -1168,7 +1173,7 @@ async function answerMaybe(cardId, yes) {
   const pid = card.maybe, name = await personName(pid);
   if (yes) {
     try {
-      await learnFromEvents(pid, card.ids.slice(0, LEARN.maxPick), true);
+      if (!(await learnFromEvents(pid, card.ids.slice(0, LEARN.maxPick), true))) return;
       if (card.ids.length > LEARN.maxPick) await S.store.assignEvents(card.ids.slice(LEARN.maxPick), pid);
       forgetCard(cardId);
       toast(`תודה. מעכשיו המערכת תזהה את ${name} טוב יותר`);
@@ -1230,7 +1235,7 @@ $('stAssign').onclick = async () => {
   const ids = S.strangerIds || [];
   try {
     $('stAssign').disabled = true;
-    await learnFromEvents(pid, ids.slice(0, LEARN.maxPick));
+    if (!(await learnFromEvents(pid, ids.slice(0, LEARN.maxPick)))) return;
     if (ids.length > LEARN.maxPick) await S.store.assignEvents(ids.slice(LEARN.maxPick), pid);
     forgetCard(S.cardId);
     toast(`התמונות שויכו ל${name}`);
@@ -1395,6 +1400,7 @@ async function renderPerson() {
   $('pStatus').textContent = p.samples
     ? `המערכת מזהה את ${p.name}.`
     : `עוד לא מזוהה. כש${p.name} יעבור מול המצלמה, הוא יופיע ב"לא מוכרים" בדף האנשים: לוחצים עליו ← "זה מישהו רשום" ← ${p.name}. או מוסיפים כאן תמונה שלו.`;
+  $('pReset').hidden = !p.samples;
   $('pPhotos').textContent = `תמונות של ${p.name} מהגלריה`;
   $('pUpMsg').textContent = '';
   $('pConsent').textContent = p.consent;
@@ -1425,6 +1431,8 @@ async function embedEvent(id, compareOnly = false) {
 }
 
 // מלמד את המערכת את הפנים של אדם רשום מתוך תמונות שהאחראי סימן
+// כשיש ספק, המערכת לא חוסמת אלא שואלת: להוסיף בכל זאת, או להתחיל את האדם מחדש מהתמונות האלה.
+// מחזיר false אם בוטל
 async function learnFromEvents(pid, ids, fromQuestion = false) {
   ids = [...new Set(ids)];
   if (!ids.length) throw new LearnError('צריך לסמן לפחות תמונה אחת');
@@ -1438,23 +1446,42 @@ async function learnFromEvents(pid, ids, fromQuestion = false) {
   if (!vecs.length) throw bad;
   const th = S.settings.threshold;
   // כל שתי תמונות שסומנו צריכות "לזהות" זו את זו כאותו אדם
-  for (let i = 0; i < vecs.length; i++) for (let j = i + 1; j < vecs.length; j++) {
-    if (dot(vecs[i], vecs[j]) < th) throw new LearnError('נראה שהתמונות שסימנת הן לא של אותו אדם. צריך לסמן רק את התמונות שלו');
-  }
+  const doubts = [];
+  if (vecs.some((v, i) => vecs.some((w, j) => j > i && dot(v, w) < th))) doubts.push('התמונות בריבוע הזה לא נראות כולן של אותו אדם.');
   const mean = normalize(vecs.reduce((acc, v) => acc.map((x, i) => x + v[i]), new Float32Array(128)));
   const existing = await S.store.embeddingsOf(pid);
   if (existing.length && !fromQuestion) {
     const em = normalize(existing.reduce((acc, v) => acc.map((x, i) => x + v[i]), new Float32Array(128)));
-    if (dot(em, mean) < ENROLL.samePerson) throw new LearnError('התמונות שסימנת לא דומות לפנים שכבר נלמדו לאדם הזה');
+    if (dot(em, mean) < ENROLL.samePerson) doubts.push('הפנים כאן לא דומות למה שהמערכת כבר למדה עליו/ה.');
   }
   await refreshGallery();
   const other = S.gallery.best(mean, th);
-  if (other.pid !== null && other.pid !== pid) throw new LearnError(`התמונות דומות לאדם אחר שכבר רשום (מספר רישום ${other.pid})`);
+  if (other.pid !== null && other.pid !== pid) doubts.push(`הפנים דומות יותר ל${other.name}, שכבר רשום/ה.`);
+  if (doubts.length) {
+    const name = await personName(pid);
+    const restart = existing.length > 0;
+    const answer = await ask(`${doubts.join(' ')} מה לעשות?${restart
+      ? ' "להתחיל מחדש" מוחק את הפנים שנלמדו קודם ולומד רק מכאן. השם והחתימה נשארים.' : ''}`,
+      `זה ${name}, להוסיף בכל זאת`, restart ? `להתחיל את ${name} מחדש` : '');
+    if (!answer) return false;
+    if (answer === 'alt') { await S.store.resetFaces(pid); forgetPhotos(pid); }
+    await S.store.audit('שיוך למרות אזהרת דמיון', `מספר רישום ${pid}`);
+  }
   await S.store.addEmbeddings(pid, vecs, SOURCE.CAMERA, ADMIN);
   await ensurePhoto(pid, async () => { const c = await eventFace(ids[0], 0.35, 160); return c && toJpeg(c, 0.85); });
   await S.store.assignEvents(ids, pid);
   return vecs.length;
 }
+
+$('pReset').onclick = async () => {
+  const pid = S.personId, name = await personName(pid);
+  if (!(await ask(`למחוק את כל מה שהמערכת למדה על הפנים של ${name} ולהתחיל מחדש? השם והחתימה נשארים.`, 'להתחיל מחדש'))) return;
+  await S.store.resetFaces(pid);
+  forgetPhotos(pid);
+  await refreshGallery();
+  toast(`הזיהוי של ${name} אופס. עכשיו מוסיפים תמונות חדשות`);
+  await renderPerson();
+};
 
 $('pDelete').onclick = async () => {
   const name = await personName(S.personId);
