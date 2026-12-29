@@ -5,7 +5,7 @@
 // - לאדם לא מוכר לא נשמרת חתימת פנים – רק תמונת אירוע, שנמחקת בתום התקופה.
 // - כשהמערכת מתלבטת, האדם מסומן "לא מוכר", ונשאלת שאלה. רק "כן" שומר דוגמה.
 // - המערכת רק מתריעה. היא לא פותחת דלתות ולא מחליטה על אף אחד.
-import { FaceEngine, Gallery, dot, iou, normalize } from './face.js';
+import { FaceEngine, Gallery, dot, iou, normalize, sharpness, SHARP_MIN } from './face.js';
 import { Store, SOURCE } from './store.js';
 
 const $ = id => document.getElementById(id);
@@ -19,7 +19,7 @@ const UNKNOWN_EVENT_GAP = 10;
 const UNSURE_MARGIN = 0.1, QUESTION_GAP = 600;
 const AUTO = { minScore: 0.5, margin: 0.15, minFace: 60, gap: 600 };
 const ENROLL = { min: 3, max: 10, samePerson: 0.45 };
-const UPLOAD = { maxFiles: 30, videoFrames: 30, maxVideoSec: 60, minFace: 40, photoSide: 1920, videoSide: 1280, maxAsk: 6, clearLead: 0.1 };
+const UPLOAD = { maxFiles: 30, videoFrames: 30, maxVideoSec: 60, minFace: 40, strangerMinFace: 20, learnScore: 0.6, photoSide: 3200, videoSide: 1280, maxAsk: 6, clearLead: 0.1 };
 const LEARN = { maxPick: 10, minFace: 40 };
 const MAX_FRAME_W = 960;
 const ADMIN = 'מנהל';
@@ -423,7 +423,7 @@ async function loadStrangerMem() {
   S.strangerMem = [];
   for (const c of (await S.store.strangerCards()).slice(0, 60)) {
     try {
-      S.strangerMem.push({ card: c.card, vecs: [await embedEvent(c.cover)], n: c.ids.length, saved: -1e9, notMaybe: c.notMaybe });
+      S.strangerMem.push({ card: c.card, vecs: [await embedEvent(c.cover, true)], n: c.ids.length, saved: -1e9, notMaybe: c.notMaybe });
     } catch { /* מדלגים */ }
   }
 }
@@ -670,10 +670,11 @@ async function enrollFromCard(p) {
   if (S.enroll !== p) return 0;
   p.vecs.push(...vecs);
   p.cardIds = card.ids;
+  p.fromCard = card.card;
   if (!p.thumb) p.thumb = (await eventFace(ids[0] ?? card.cover))?.toDataURL('image/jpeg', 0.85) || null;
   if (!vecs.length) p.card = null;   // לא הצליח – צריך תמונות רגילות
   updateEnrollCount();
-  if (!vecs.length) msg($('e3Msg'), 'לא הצלחתי לקלוט את הפנים מהתמונה. צריך להוסיף תמונות אחרות.', false);
+  if (!vecs.length) msg($('e3Msg'), 'הפנים בתמונה הזאת לא ברורות מספיק כדי לזהות לפיהן. צריך להוסיף תמונות ברורות יותר.', false);
   return vecs.length;
 }
 
@@ -783,7 +784,7 @@ async function finishEnroll(p) {
   if (p.cardIds?.length) {   // התמונות שלו מ"לא מוכרים" עוברות אליו
     await S.store.assignEvents(p.cardIds, id);
     await S.store.audit('רישום אדם מתמונה', `מספר רישום ${id}`);
-    forgetCard(p.card);
+    forgetCard(p.fromCard);
   }
   S.enroll = null;
   toast(`${p.name} נרשם/ה. מעכשיו המערכת מזהה אותו/ה`);
@@ -821,12 +822,15 @@ function fitCanvas(src, w, h, maxSide, canvas = document.createElement('canvas')
 async function* imageCanvases(files, stats) {
   for (const file of files.slice(0, UPLOAD.maxFiles)) {
     if (file instanceof HTMLCanvasElement) { yield file; continue; }
+    let canvas;
     try {
       const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
       const c = fitCanvas(bmp, bmp.width, bmp.height, UPLOAD.photoSide);
       bmp.close?.();
-      yield c;
-    } catch { stats.unreadable++; }
+      canvas = c;
+    } catch { stats.unreadable++; continue; }
+    yield canvas;
+    canvas.width = canvas.height = 0;   // משחררים זיכרון: תמונות גדולות עלולות למלא טלפון
   }
   stats.skipped = Math.max(0, files.length - UPLOAD.maxFiles);
 }
@@ -876,16 +880,26 @@ async function collectFaces(canvases, stats, minFace, onProgress, keepImages) {
   let i = 0;
   for await (const c of canvases) {
     onProgress?.(++i);
-    const faces = await S.engine.detect(c);
+    const faces = keepImages ? await S.engine.detectFine(c) : await S.engine.detect(c);
     if (!faces.length) { stats.noFace++; continue; }
-    const big = faces.filter(f => Math.min(f.box[2], f.box[3]) >= minFace);
-    if (!big.length) { stats.small++; continue; }
+    const side = f => Math.min(f.box[2], f.box[3]);
+    const clear = f => sharpness(c, f.box) >= SHARP_MIN;
+    const big = faces.filter(f => side(f) >= minFace);
+    const good = big.filter(f => (!keepImages || f.score >= UPLOAD.learnScore) && clear(f));   // רק מפנים ברורות לומדים
+    if (!good.length) { if (big.length) stats.blurry++; else stats.small++; continue; }
     const items = [];
-    for (const f of big) {
-      items.push({ vec: await S.engine.embed(c, f), box: f.box, thumb: cropFace(c, f.box).toDataURL('image/jpeg', 0.85) });
+    for (const f of good) {
+      items.push({ vec: await S.engine.embed(c, f), thumb: cropFace(c, f.box).toDataURL('image/jpeg', 0.85),
+        crop: keepImages && faces.length > 1 ? await strangerCrop(c, f.box) : null, photo: i });
     }
-    if (items.length > 1 && keepImages) items.canvas = c;   // בשביל "לא מוכרים" מתמונה קבוצתית
-    (items.length === 1 ? singles : groups).push(items.length === 1 ? items[0] : items);
+    // פנים קטנות או מטושטשות: לא לומדים מהן, אבל הן יכולות להיכנס ל"לא מוכרים"
+    const extras = [];
+    if (keepImages) for (const f of faces) {
+      if (good.includes(f) || side(f) < UPLOAD.strangerMinFace) continue;
+      extras.push({ vec: await S.engine.embed(c, f), crop: await strangerCrop(c, f.box), photo: i });
+    }
+    if (items.length === 1) singles.push(Object.assign(items[0], { extras }));
+    else groups.push(Object.assign(items, { extras }));
   }
   return { singles, groups };
 }
@@ -941,9 +955,9 @@ async function choose(found, existing, selfPid, limit, stats, ask) {
   let pending = [];
   for (const g of found.groups) {
     const rest = g.filter(f => !belongsToOther(f));
-    rest.canvas = g.canvas;
+    rest.extras = g.extras;
     if (!rest.length) stats.allKnown++;
-    else if (rest.length === 1) auto.push(rest[0]);   // כל השאר כבר רשומים בשם אחר
+    else if (rest.length === 1) auto.push(Object.assign(rest[0], { extras: g.extras }));   // כל השאר כבר רשומים בשם אחר
     else pending.push(rest);
   }
   const anchorNow = () => (existing.length || picked.length ? meanVec([...existing, ...picked.map(f => f.vec)])
@@ -978,17 +992,23 @@ async function choose(found, existing, selfPid, limit, stats, ask) {
   for (const d of decided) {
     // אם הבחירה האוטומטית נפסלה בבדיקה, לא בטוח מי בתמונה – לא מוסיפים ממנה כלום
     if (!d.byYou && !okSet.has(d.chosen)) continue;
-    if (!d.g.canvas) continue;
-    for (const f of d.g) if (f !== d.chosen) unknowns.push({ canvas: d.g.canvas, box: f.box });
+    for (const f of [...d.g, ...(d.g.extras || [])]) if (f !== d.chosen && f.crop) unknowns.push(f);
   }
-  return { keep: [...picked.slice(0, limit), ...spread], unknowns };
+  for (const f of ok) for (const x of f.extras || []) unknowns.push(x);
+  // לא מוסיפים ל"לא מוכרים" מישהו רשום, או את האדם עצמו
+  const me = [...picked, ...ok];
+  const self = me.length ? meanVec([...existing, ...me.map(f => f.vec)]) : null;
+  const strangers = unknowns.filter(f => S.gallery.best(f.vec, S.settings.threshold).pid === null
+    && !(self && dot(f.vec, self) >= ENROLL.samePerson));
+  return { keep: [...picked.slice(0, limit), ...spread], unknowns: strangers };
 }
 
 // "לא מוכר" מתמונה: נשמרת רק תמונה חתוכה סביב הפנים ומסגרת, בלי חתימת פנים.
 // כל אדם מקבל דף משלו (card). נמחק לבד בתום התקופה, ואפשר לרשום אותו אחרי שהסכים וחתם.
 const newCard = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
-async function saveStranger(canvas, box, card, maybe = null) {
+// חותך את הפנים מהתמונה. מחזיר { blob, box }
+async function strangerCrop(canvas, box) {
   const [x, y, w, h] = box;
   const side = 3 * Math.max(w, h);
   const out = Math.round(Math.min(640, Math.max(320, side)));   // מספיק גדול כדי ללמוד ממנה אחר כך
@@ -999,14 +1019,49 @@ async function saveStranger(canvas, box, card, maybe = null) {
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, out, out);
   ctx.drawImage(canvas, sx, sy, side, side, 0, 0, out, out);
-  await S.store.addEvent(null, null, await toJpeg(c, 0.85), [(x - sx) * k, (y - sy) * k, w * k, h * k].map(Math.round),
-    maybe !== null ? { card, maybe } : { card });
+  return { blob: await toJpeg(c, 0.85), box: [(x - sx) * k, (y - sy) * k, w * k, h * k].map(Math.round) };
 }
 
-async function addUnknowns(unknowns) {
-  for (const u of unknowns) await saveStranger(u.canvas, u.box, newCard());
-  if (unknowns.length) await S.store.audit('הוספת "לא מוכרים" מתמונה קבוצתית', `${unknowns.length} פנים`);
-  return unknowns.length;
+async function saveStranger(canvas, box, card, maybe = null) {
+  const crop = await strangerCrop(canvas, box);
+  await S.store.addEvent(null, null, crop.blob, crop.box, maybe !== null ? { card, maybe } : { card });
+}
+
+// faces: [{ vec, crop, photo }]. דף אחד לכל אדם; מי שכבר יש לו דף – התמונה נוספת אליו.
+// החתימות (vec) נשארות בזיכרון בלבד ולא נשמרות
+async function saveUnknownFaces(faces, note) {
+  if (!faces.length) return { fresh: 0, old: 0 };
+  const existing = [];
+  for (const card of (await S.store.strangerCards()).slice(0, 60)) {
+    try { existing.push({ card: card.card, vec: await embedEvent(card.cover, true) }); } catch { /* מדלגים */ }
+  }
+  const groups = [];
+  for (const f of faces) {
+    let best = null, score = ENROLL.samePerson;
+    for (const g of groups) {
+      if (g.photos.has(f.photo)) continue;   // שני אנשים מאותה תמונה הם לא אותו אדם
+      const sc = dot(f.vec, meanVec(g.vecs));
+      if (sc > score) { score = sc; best = g; }
+    }
+    if (!best) {
+      let ex = null, exScore = ENROLL.samePerson;
+      for (const e of existing) {
+        if (e.taken) continue;
+        const sc = dot(f.vec, e.vec);
+        if (sc > exScore) { exScore = sc; ex = e; }
+      }
+      if (ex) ex.taken = true;
+      best = { vecs: ex ? [ex.vec] : [], photos: new Set(), faces: [], card: ex ? ex.card : newCard(), old: !!ex };
+      groups.push(best);
+    }
+    best.vecs.push(f.vec);
+    best.photos.add(f.photo);
+    best.faces.push(f);
+  }
+  for (const g of groups) for (const f of g.faces) await S.store.addEvent(null, null, f.crop.blob, f.crop.box, { card: g.card });
+  const fresh = groups.filter(g => !g.old).length, old = groups.length - fresh;
+  await S.store.audit(note, `${fresh} חדשים${old ? `, ${old} קיימים` : ''}`);
+  return { fresh, old };
 }
 
 async function eventFace(id, margin = 0.4, size = 160) {
@@ -1032,65 +1087,32 @@ async function findStrangers(files, busyEl) {
     let i = 0;
     for await (const c of imageCanvases(files, st)) {
       busyEl.textContent = total > 1 ? `בודק תמונה ${++i} מתוך ${total}…` : (++i, 'בודק את התמונה…');
-      const found = await S.engine.detect(c);
+      const found = await S.engine.detectFine(c);
       if (!found.length) { st.noFace++; continue; }
-      const big = found.filter(f => Math.min(f.box[2], f.box[3]) >= UPLOAD.minFace);
+      const big = found.filter(f => Math.min(f.box[2], f.box[3]) >= UPLOAD.strangerMinFace);
       st.smallFaces += found.length - big.length;
       if (!big.length) { st.small++; continue; }
       for (const f of big) {
         const vec = await S.engine.embed(c, f);
         const m = S.gallery.best(vec, S.settings.threshold);
         if (m.pid !== null) known.set(m.name, (known.get(m.name) || 0) + 1);
-        else faces.push({ vec, box: f.box, canvas: c, photo: i });
+        else faces.push({ vec, crop: await strangerCrop(c, f.box), photo: i });
       }
     }
     busyEl.textContent = 'מסדר את האנשים…';
-    // מי שכבר יש לו דף – התמונה החדשה נוספת לדף שלו
-    const existing = [];
-    if (faces.length) {
-      for (const card of (await S.store.strangerCards()).slice(0, 60)) {
-        try { existing.push({ card: card.card, vec: await embedEvent(card.cover) }); } catch { /* מדלגים */ }
-      }
-    }
-    const groups = [];
-    for (const f of faces) {
-      let best = null, score = ENROLL.samePerson;
-      for (const g of groups) {
-        if (g.photos.has(f.photo)) continue;   // שני אנשים מאותה תמונה הם לא אותו אדם
-        const sc = dot(f.vec, meanVec(g.vecs));
-        if (sc > score) { score = sc; best = g; }
-      }
-      if (!best) {
-        let ex = null, exScore = ENROLL.samePerson;
-        for (const e of existing) {
-          if (e.taken) continue;
-          const sc = dot(f.vec, e.vec);
-          if (sc > exScore) { exScore = sc; ex = e; }
-        }
-        if (ex) ex.taken = true;
-        best = { vecs: ex ? [ex.vec] : [], photos: new Set(), faces: [], card: ex ? ex.card : newCard(), old: !!ex };
-        groups.push(best);
-      }
-      best.vecs.push(f.vec);
-      best.photos.add(f.photo);
-      best.faces.push(f);
-    }
-    busyEl.textContent = 'שומר…';
-    for (const g of groups) for (const f of g.faces) await saveStranger(f.canvas, f.box, g.card);
-    const fresh = groups.filter(g => !g.old).length, old = groups.length - fresh;
-    if (groups.length) await S.store.audit('הוספת "לא מוכרים" מתמונה', `${fresh} חדשים${old ? `, ${old} קיימים` : ''}`);
+    const { fresh, old } = await saveUnknownFaces(faces, 'הוספת "לא מוכרים" מתמונה');
     faces.length = 0;
     const parts = [];
     if (fresh) parts.push(fresh === 1 ? 'נמצא אדם לא מוכר אחד. הוא מופיע למטה' : `נמצאו ${fresh} אנשים לא מוכרים. הם מופיעים למטה`);
     if (old) parts.push(old === 1 ? 'אדם אחד כבר היה ברשימה, והתמונה נוספה אליו' : `${old} אנשים כבר היו ברשימה, והתמונה נוספה אליהם`);
-    if (!groups.length && (known.size || st.noFace || st.small)) parts.push('לא נמצאו אנשים לא מוכרים');
+    if (!fresh && !old && (known.size || st.noFace || st.small)) parts.push('לא נמצאו אנשים לא מוכרים');
     if (known.size) parts.push(`זוהו אנשים רשומים: ${[...known.keys()].join(', ')}`);
     const inN = n => (n === 1 ? 'באחת התמונות' : `ב-${n} תמונות`);
     if (st.noFace) parts.push(files.length === 1 ? 'לא נמצאו פנים בתמונה' : `${inN(st.noFace)} לא נמצאו פנים`);
     if (st.small || st.smallFaces) parts.push('פנים קטנות מדי לא נבדקו (כדאי תמונה מקרוב יותר)');
     if (st.unreadable) parts.push(st.unreadable === 1 ? 'תמונה אחת לא נפתחה' : `${st.unreadable} תמונות לא נפתחו`);
     if (st.skipped) parts.push(`${st.skipped} לא נבדקו (עד ${UPLOAD.maxFiles} בכל פעם)`);
-    return { text: parts.join('. ') + '.', ok: groups.length > 0 || known.size > 0 };
+    return { text: parts.join('. ') + '.', ok: fresh + old + known.size > 0 };
   } finally { busyEl.hidden = true; }
 }
 
@@ -1247,6 +1269,7 @@ function uploadReport(kind, kept, st) {
     if (st.skipped) parts.push(`${st.skipped} לא נבדקו (עד ${UPLOAD.maxFiles} בכל פעם)`);
   }
   if (st.allKnown) parts.push('בתמונה יש רק אנשים שכבר רשומים בשם אחר');
+  if (st.blurry) parts.push(st.blurry === 1 ? 'תמונה אחת מטושטשת מדי ללימוד' : `${st.blurry} תמונות מטושטשות מדי ללימוד`);
   if (st.others) parts.push('פנים של אדם שכבר רשום בשם אחר לא נלמדו');
   if (st.newUnknown) parts.push(st.newUnknown === 1 ? 'אדם אחר מהתמונה נוסף ל"לא מוכרים", ויש לו דף משלו בדף "אנשים"'
     : `${st.newUnknown} אנשים אחרים מהתמונות נוספו ל"לא מוכרים", לכל אחד דף משלו בדף "אנשים"`);
@@ -1256,7 +1279,7 @@ function uploadReport(kind, kept, st) {
 
 async function readUpload(kind, files, { existing, selfPid, limit, name, busyEl, pickEl }) {
   const stats = { noFace: 0, small: 0, unreadable: 0, skipped: 0, badVideo: false, odd: 0, others: 0,
-                  allKnown: 0, unresolved: 0, noneOfThem: 0, newUnknown: 0 };
+                  blurry: 0, allKnown: 0, unresolved: 0, noneOfThem: 0, newUnknown: 0 };
   busyEl.hidden = false;
   busyEl.textContent = kind === 'video' ? 'בודק את הסרטון…' : 'בודק…';
   let found;
@@ -1268,7 +1291,7 @@ async function readUpload(kind, files, { existing, selfPid, limit, name, busyEl,
     }, kind !== 'video');   // מסרטון לא מוסיפים "לא מוכרים" – היו יוצאים עשרות כפולים
   } finally { busyEl.hidden = true; }
   const { keep, unknowns } = await choose(found, existing, selfPid, limit, stats, (g, left) => askWhichFace(pickEl, name, g, left));
-  stats.newUnknown = await addUnknowns(unknowns);
+  stats.newUnknown = (await saveUnknownFaces(unknowns, 'הוספת "לא מוכרים" מתמונה קבוצתית')).fresh;
   return { keep, report: uploadReport(kind, keep.length, stats) };
 }
 
@@ -1380,7 +1403,8 @@ async function renderPerson() {
 
 class LearnError extends Error {}
 
-async function embedEvent(id) {
+// compareOnly: רק להשוואה בין תמונות. ללימוד צריך פנים ברורות
+async function embedEvent(id, compareOnly = false) {
   const ev = await S.store.getEvent(id);
   if (!ev) throw new LearnError('אחת התמונות כבר נמחקה');
   if (ev.person_id !== null) throw new LearnError('אחת התמונות כבר שייכת לאדם רשום');
@@ -1391,11 +1415,12 @@ async function embedEvent(id) {
   c.width = bmp.width; c.height = bmp.height;
   c.getContext('2d').drawImage(bmp, 0, 0);
   bmp.close?.();
-  const faces = await S.engine.detect(c);
+  const faces = await S.engine.detect(c, 0.3);   // מחפשים את הפנים שכבר סומנו, גם אם מטושטשות
   let best = null, bestIou = 0;
   for (const f of faces) { const v = iou(f.box, ev.box); if (v > bestIou) { bestIou = v; best = f; } }
   if (!best || bestIou < 0.3) throw new LearnError('באחת התמונות לא נמצאו פנים ברורות. כדאי לבחור תמונה אחרת');
   if (Math.min(best.box[2], best.box[3]) < LEARN.minFace) throw new LearnError('באחת התמונות הפנים קטנות מדי');
+  if (!compareOnly && sharpness(c, best.box) < SHARP_MIN) throw new LearnError('התמונה מטושטשת מדי, ואי אפשר ללמוד ממנה. צריך תמונה ברורה יותר');
   return S.engine.embed(c, best);
 }
 
@@ -1405,7 +1430,12 @@ async function learnFromEvents(pid, ids, fromQuestion = false) {
   if (!ids.length) throw new LearnError('צריך לסמן לפחות תמונה אחת');
   if (ids.length > LEARN.maxPick) throw new LearnError(`אפשר לסמן עד ${LEARN.maxPick} תמונות בכל פעם`);
   const vecs = [];
-  for (const id of ids) vecs.push(await embedEvent(id));
+  let bad = null;
+  for (const id of ids) {   // תמונה לא טובה מדלגים עליה, כל עוד יש לפחות אחת טובה
+    try { vecs.push(await embedEvent(id)); }
+    catch (err) { if (!(err instanceof LearnError)) throw err; bad = err; }
+  }
+  if (!vecs.length) throw bad;
   const th = S.settings.threshold;
   // כל שתי תמונות שסומנו צריכות "לזהות" זו את זו כאותו אדם
   for (let i = 0; i < vecs.length; i++) for (let j = i + 1; j < vecs.length; j++) {

@@ -3,7 +3,8 @@
 /* global ort */
 
 const DET_SIZE = 640;          // המודל מקבל תמונה ריבועית של 640x640
-const SCORE_MIN = 0.8;         // ביטחון מינימלי שזה באמת פנים
+const SCORE_MIN = 0.8;         // ביטחון מינימלי שזה באמת פנים (מצלמה חיה)
+const FINE = { score: 0.5, sure: 0.75, tile: 800, overlap: 0.25 };   // תמונות: גם פנים קטנות ומטושטשות
 const NMS_IOU = 0.3;
 const STRIDES = [8, 16, 32];
 // נקודות היעד של עיניים, אף ושני צדי הפה בתמונת פנים מיושרת של 112x112 (כמו ב-OpenCV)
@@ -52,6 +53,33 @@ export function iou(a, b) {
   const inter = ix * iy;
   const union = a[2] * a[3] + b[2] * b[3] - inter;
   return union > 0 ? inter / union : 0;
+}
+
+// כמה פרטים יש בפנים (חדות), בגודל אחיד. מתחת ל-SHARP_MIN הפנים מטושטשות מדי והחתימה שלהן לא אמינה
+export const SHARP_MIN = 7;
+export function sharpness(source, box) {
+  const N = 112, k = document.createElement('canvas');
+  k.width = k.height = N;
+  const x = k.getContext('2d', { willReadFrequently: true });
+  x.drawImage(source, box[0], box[1], box[2], box[3], 0, 0, N, N);
+  const d = x.getImageData(0, 0, N, N).data, g = new Float32Array(N * N);
+  let mean = 0, contrast = 0, detail = 0;
+  for (let i = 0; i < g.length; i++) { g[i] = 0.3 * d[4 * i] + 0.59 * d[4 * i + 1] + 0.11 * d[4 * i + 2]; mean += g[i]; }
+  mean /= g.length;
+  for (const v of g) contrast += (v - mean) ** 2;
+  for (let y = 2; y < N - 2; y++) for (let c = 2; c < N - 2; c++) {
+    const i = y * N + c;
+    detail += (4 * g[i] - g[i - 2] - g[i + 2] - g[i - 2 * N] - g[i + 2 * N]) ** 2;
+  }
+  return 1000 * detail / (contrast + 1);
+}
+
+// כמה מהמסגרת הקטנה נמצא בתוך השנייה (0–1)
+function inside(a, b) {
+  const x1 = Math.max(a[0], b[0]), y1 = Math.max(a[1], b[1]);
+  const x2 = Math.min(a[0] + a[2], b[0] + b[2]), y2 = Math.min(a[1] + a[3], b[1] + b[3]);
+  const inter = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
+  return inter / Math.max(1, Math.min(a[2] * a[3], b[2] * b[3]));
 }
 
 function nms(faces) {
@@ -121,7 +149,7 @@ export class FaceEngine {
   }
 
   // source: canvas עם התמונה. מחזיר רשימת פנים: {box:[x,y,w,h], score, kps:[[x,y]x5]}
-  detect(source) {
+  detect(source, minScore = SCORE_MIN) {
     return this._queue(async () => {
       const W = source.width, H = source.height;
       const scale = DET_SIZE / Math.max(W, H);
@@ -145,7 +173,7 @@ export class FaceEngine {
         const bbox = out[`bbox_${s}`].data, kps = out[`kps_${s}`].data;
         for (let idx = 0; idx < cls.length; idx++) {
           const score = Math.sqrt(Math.min(Math.max(cls[idx], 0), 1) * Math.min(Math.max(obj[idx], 0), 1));
-          if (score < SCORE_MIN) continue;
+          if (score < minScore) continue;
           const r = Math.floor(idx / cols), c = idx % cols;
           const cx = (c + bbox[idx * 4]) * s, cy = (r + bbox[idx * 4 + 1]) * s;
           const w = Math.exp(bbox[idx * 4 + 2]) * s, h = Math.exp(bbox[idx * 4 + 3]) * s;
@@ -158,6 +186,40 @@ export class FaceEngine {
       }
       return nms(faces).map(f => ({ ...f, box: f.box.map(Math.round) }));
     });
+  }
+
+  // חיפוש יסודי לתמונות: כל התמונה, ואחר כך חלקים חופפים בגודל מלא – כדי למצוא גם פנים קטנות ורחוקות.
+  // סף ביטחון נמוך יותר, כדי למצוא גם פנים מטושטשות או קצת מהצד
+  async detectFine(source, minScore = FINE.score) {
+    const W = source.width, H = source.height, T = FINE.tile;
+    const all = await this.detect(source, minScore);
+    if (Math.max(W, H) > T * 1.2) {
+      const step = Math.round(T * (1 - FINE.overlap));
+      const starts = n => { const out = []; for (let v = 0; ; v += step) { out.push(Math.max(0, Math.min(v, n - T))); if (v + T >= n) break; } return [...new Set(out)]; };
+      const c = document.createElement('canvas');
+      c.width = c.height = T;
+      const cx = c.getContext('2d');
+      for (const y0 of starts(H)) for (const x0 of starts(W)) {
+        cx.fillStyle = '#000';
+        cx.fillRect(0, 0, T, T);
+        cx.drawImage(source, x0, y0, T, T, 0, 0, T, T);
+        for (const f of await this.detect(c, minScore)) {
+          const [x, y, w, h] = f.box;
+          // פנים שנחתכו בקצה של החלק נמצאות שלמות בחלק אחר
+          const edge = (x < 3 && x0 > 0) || (y < 3 && y0 > 0) || (x + w > T - 3 && x0 + T < W) || (y + h > T - 3 && y0 + T < H);
+          if (edge) continue;
+          all.push({ ...f, box: [x + x0, y + y0, w, h], kps: f.kps.map(([a, b]) => [a + x0, b + y0]) });
+        }
+      }
+    }
+    // מאחדים פנים שנמצאו פעמיים
+    all.sort((a, b) => b.score - a.score);
+    const keep = [];
+    for (const f of all) {
+      const most = f.score < FINE.sure ? 0.15 : 0.6;   // מסגרת לא בטוחה שנוגעת בפנים ברורות היא כמעט תמיד טעות
+      if (keep.every(k => iou(k.box, f.box) < NMS_IOU && inside(f.box, k.box) < most)) keep.push(f);
+    }
+    return keep;
   }
 
   // חתימת פנים: 128 מספרים, מנורמלים. מושווים בעזרת dot (דמיון בין 1- ל-1)
